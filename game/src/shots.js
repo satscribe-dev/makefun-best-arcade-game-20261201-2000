@@ -149,6 +149,18 @@ export function setupShot(game, name) {
     burst(game.particles, 860, 340, COLORS.chaser, 24, 300, 0.7, 5);
     game.floaters.push(makeFloater(420, 280, '+100', COLORS.gold, 18));
     game.floaters.push(makeFloater(860, 320, '+150', COLORS.gold, 18));
+    // Iter-4: close-up trio — one of each classic hostile staged near the
+    // ship so the new enemy sprites read at a glance (pushed after the
+    // settle, like the MAW, so they render at exact positions).
+    const d0 = makeDrifter(game.rng, VIEW.w, game.plan.speedScale);
+    d0.x = 470; d0.y = 330; d0.rot = 0.6;
+    game.enemies.push(d0);
+    const c0 = makeChaser(game.rng, VIEW.w, game.plan.speedScale);
+    c0.x = 830; c0.y = 300;
+    game.enemies.push(c0);
+    const s0 = makeSpitter(game.rng, VIEW.w, game.plan.speedScale);
+    s0.x = 1020; s0.y = 430; s0.hoverY = 430;
+    game.enemies.push(s0);
     game.bannerT = 0;
   } else if (name === 'power') {
     // WAVE 6 OVERDRIVE HARVEST, bottom-right corner staging: combo x14,

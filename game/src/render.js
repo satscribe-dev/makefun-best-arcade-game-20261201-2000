@@ -222,108 +222,19 @@ export class Renderer {
   }
 
   drawEnemies(ctx, game) {
+    const time = game.time || 0;
     for (const e of game.enemies) {
       ctx.save();
       ctx.translate(e.x, e.y);
-      if (e.flash > 0) {
-        ctx.globalAlpha = 0.85;
-        ctx.fillStyle = '#ffffff';
-      }
-      if (e.type === 'drifter' || e.type === 'maw') {
-        ctx.rotate(e.rot);
-        const col = e.type === 'maw' ? COLORS.maw : COLORS.drifter;
-        ctx.fillStyle = e.flash > 0 ? '#ffffff' : col;
-        ctx.shadowColor = col;
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        const n = e.verts || 8;
-        for (let i = 0; i < n; i++) {
-          const a = (i / n) * TAU;
-          const rr = e.r * (0.78 + 0.22 * Math.sin(e.seed * 40 + i * 2.7));
-          if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
-          else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-        }
-        ctx.closePath();
-        ctx.fill();
-        // HD crisper: a thin rim light so rock edges read at a glance.
-        ctx.shadowBlur = 0;
-        ctx.strokeStyle = 'rgba(255,255,255,0.30)';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(8,10,34,0.85)';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.r * 0.45, 0, TAU);
-        ctx.fill();
-        if (e.type === 'maw') {
-          ctx.fillStyle = '#ffd76a';
-          ctx.beginPath();
-          ctx.arc(-e.r * 0.3, -e.r * 0.2, 5, 0, TAU);
-          ctx.arc(e.r * 0.3, -e.r * 0.2, 5, 0, TAU);
-          ctx.fill();
-        }
-      } else if (e.type === 'weaver') {
-        // Slim zigzag dart with a green afterglow trail.
-        const a = Math.atan2(e.vy, e.vx);
-        ctx.rotate(a);
-        ctx.fillStyle = e.flash > 0 ? '#ffffff' : COLORS.weaver;
-        ctx.shadowColor = COLORS.weaver;
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        ctx.moveTo(e.r + 8, 0);
-        ctx.lineTo(-e.r * 0.6, e.r * 0.55);
-        ctx.lineTo(-e.r * 0.1, 0);
-        ctx.lineTo(-e.r * 0.6, -e.r * 0.55);
-        ctx.closePath();
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#062b16';
-        ctx.beginPath();
-        ctx.arc(e.r * 0.2, 0, 4, 0, TAU);
-        ctx.fill();
-      } else if (e.type === 'chaser') {
-        const a = Math.atan2(game.player.y - e.y, game.player.x - e.x);
-        ctx.rotate(a);
-        ctx.fillStyle = e.flash > 0 ? '#ffffff' : COLORS.chaser;
-        ctx.shadowColor = COLORS.chaser;
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        ctx.moveTo(e.r + 4, 0);
-        ctx.lineTo(-e.r, e.r * 0.85);
-        ctx.lineTo(-e.r * 0.4, 0);
-        ctx.lineTo(-e.r, -e.r * 0.85);
-        ctx.closePath();
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#fff';
-        ctx.beginPath();
-        ctx.arc(e.r * 0.25, 0, 3.5, 0, TAU);
-        ctx.fill();
-      } else if (e.type === 'spitter') {
-        ctx.rotate(e.rot);
-        ctx.fillStyle = e.flash > 0 ? '#ffffff' : COLORS.spitter;
-        ctx.shadowColor = COLORS.spitter;
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        for (let i = 0; i < 6; i++) {
-          const a = (i / 6) * TAU;
-          const rr = i % 2 === 0 ? e.r : e.r * 0.62;
-          if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
-          else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-        }
-        ctx.closePath();
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#2a0a44';
-        ctx.beginPath();
-        ctx.arc(0, 0, e.r * 0.42, 0, TAU);
-        ctx.fill();
-        ctx.fillStyle = COLORS.orb;
-        ctx.beginPath();
-        ctx.arc(0, 0, e.r * 0.2, 0, TAU);
-        ctx.fill();
-      }
+      const flash = e.flash > 0;
+      if (flash) ctx.globalAlpha = 0.85;
+      if (e.type === 'drifter') this.drawDrifter(ctx, e, time, flash);
+      else if (e.type === 'maw') this.drawMaw(ctx, e, time, flash);
+      else if (e.type === 'chaser') this.drawChaser(ctx, e, game, time, flash);
+      else if (e.type === 'spitter') this.drawSpitter(ctx, e, game, time, flash);
+      else if (e.type === 'weaver') this.drawWeaver(ctx, e, time, flash);
       ctx.restore();
-      // MAW health bar stays axis-aligned (drawn outside the rock's rotation).
+      // MAW health bar stays axis-aligned (drawn outside the boss rotation).
       if (e.type === 'maw') {
         ctx.fillStyle = 'rgba(255,255,255,0.25)';
         ctx.fillRect(e.x - e.r, e.y - e.r - 16, e.r * 2, 5);
@@ -331,6 +242,354 @@ export class Renderer {
         ctx.fillRect(e.x - e.r, e.y - e.r - 16, e.r * 2 * (e.hp / e.maxHp), 5);
       }
     }
+  }
+
+  // DRIFTER — armored asteroid-ship: faceted hull + inner armor plate +
+  // glowing core + molten cracks. Reads as a rock-ship, not a triangle.
+  drawDrifter(ctx, e, time, flash) {
+    void time;
+    ctx.rotate(e.rot);
+    const col = COLORS.drifter;
+    const n = e.verts || 8;
+    const poly = (scale, rotOff) => {
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * TAU + rotOff;
+        const rr = e.r * scale * (0.78 + 0.22 * Math.sin(e.seed * 40 + i * 2.7));
+        if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      ctx.closePath();
+    };
+    ctx.fillStyle = flash ? '#ffffff' : col;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 14;
+    poly(1, 0);
+    ctx.fill();
+    // Inner facet plate — a second, smaller, rotated slab for armor depth.
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = flash ? '#ffffff' : 'rgba(255,143,160,0.55)';
+    poly(0.62, 0.35);
+    ctx.fill();
+    // Glowing core.
+    const cg = ctx.createRadialGradient(0, 0, 0, 0, 0, e.r * 0.34);
+    cg.addColorStop(0, '#ffe3e8');
+    cg.addColorStop(0.6, flash ? '#ffffff' : col);
+    cg.addColorStop(1, 'rgba(255,93,115,0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.r * 0.34, 0, TAU);
+    ctx.fill();
+    // Molten cracks — three glowing seams from the core to the hull edge.
+    ctx.strokeStyle = 'rgba(255,215,106,0.85)';
+    ctx.lineWidth = 1.5;
+    for (let k = 0; k < 3; k++) {
+      const a = e.seed * TAU + k * 2.1;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * e.r * 0.3, Math.sin(a) * e.r * 0.3);
+      ctx.lineTo(Math.cos(a) * e.r * 0.92, Math.sin(a) * e.r * 0.92);
+      ctx.stroke();
+    }
+    // Rim light.
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(255,255,255,0.30)';
+    ctx.lineWidth = 1.5;
+    poly(1, 0);
+    ctx.stroke();
+  }
+
+  // CHASER — hunter dart: swept fins + gradient fuselage + spine stripe +
+  // flickering engine flame + pulsing red sensor eye. Aggressive, unmistakable.
+  drawChaser(ctx, e, game, time, flash) {
+    const a = Math.atan2(game.player.y - e.y, game.player.x - e.x);
+    ctx.rotate(a);
+    const col = COLORS.chaser;
+    const r = e.r;
+    // Engine flame — flickers with time.
+    const flame = 7 + Math.sin(time * 40 + e.x) * 2.5;
+    ctx.fillStyle = '#ffb13d';
+    ctx.shadowColor = '#ff7a3d';
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.8, -3);
+    ctx.lineTo(-r * 0.8 - flame, 0);
+    ctx.lineTo(-r * 0.8, 3);
+    ctx.closePath();
+    ctx.fill();
+    // Swept fins.
+    ctx.fillStyle = flash ? '#ffffff' : '#b31d9e';
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.1, 0);
+    ctx.lineTo(-r * 0.95, r * 1.05);
+    ctx.lineTo(-r * 0.55, r * 0.2);
+    ctx.closePath();
+    ctx.moveTo(-r * 0.1, 0);
+    ctx.lineTo(-r * 0.95, -r * 1.05);
+    ctx.lineTo(-r * 0.55, -r * 0.2);
+    ctx.closePath();
+    ctx.fill();
+    // Fuselage — sleek hunter dart with a gradient spine.
+    const fg = ctx.createLinearGradient(-r, 0, r + 4, 0);
+    fg.addColorStop(0, flash ? '#ffffff' : '#a3128f');
+    fg.addColorStop(0.55, flash ? '#ffffff' : col);
+    fg.addColorStop(1, flash ? '#ffffff' : '#ffc4f2');
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.moveTo(r + 4, 0);
+    ctx.lineTo(-r * 0.5, r * 0.55);
+    ctx.lineTo(-r * 0.15, 0);
+    ctx.lineTo(-r * 0.5, -r * 0.55);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // Spine stripe.
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.4, 0);
+    ctx.lineTo(r * 0.7, 0);
+    ctx.stroke();
+    // Sensor eye — pulsing red.
+    const pulse = 0.6 + 0.4 * Math.sin(time * 6);
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = '#ff2e3d';
+    ctx.beginPath();
+    ctx.arc(r * 0.3, 0, 3.5, 0, TAU);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(r * 0.3 + 1, -1, 1.2, 0, TAU);
+    ctx.fill();
+  }
+
+  // SPITTER — heavy gunship: chunky hex hull + flank armor + twin cannon
+  // barrels that TRACK THE PLAYER + dome turret with orb core + blinking
+  // warning lights. Reads heavy and dangerous. (Rotation change is
+  // render-only: spitter rot/vr are constant 0 in entities.js.)
+  drawSpitter(ctx, e, game, time, flash) {
+    const a = Math.atan2(game.player.y - e.y, game.player.x - e.x);
+    ctx.rotate(a);
+    const col = COLORS.spitter;
+    const r = e.r;
+    // Chunky hex hull.
+    const hg = ctx.createLinearGradient(-r, -r, r, r);
+    hg.addColorStop(0, flash ? '#ffffff' : '#e3b8ff');
+    hg.addColorStop(0.5, flash ? '#ffffff' : col);
+    hg.addColorStop(1, flash ? '#ffffff' : '#6b21a8');
+    ctx.fillStyle = hg;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * TAU + Math.PI / 6;
+      const rr = i % 2 === 0 ? r : r * 0.82;
+      if (i === 0) ctx.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+      else ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // Flank armor plates.
+    ctx.fillStyle = flash ? '#ffffff' : 'rgba(139,63,209,0.85)';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.2, r * 0.62);
+    ctx.lineTo(-r * 0.75, r * 0.55);
+    ctx.lineTo(-r * 0.75, r * 0.95);
+    ctx.lineTo(-r * 0.2, r * 0.9);
+    ctx.closePath();
+    ctx.moveTo(-r * 0.2, -r * 0.62);
+    ctx.lineTo(-r * 0.75, -r * 0.55);
+    ctx.lineTo(-r * 0.75, -r * 0.95);
+    ctx.lineTo(-r * 0.2, -r * 0.9);
+    ctx.closePath();
+    ctx.fill();
+    // Twin cannon barrels, muzzles glowing.
+    ctx.fillStyle = '#2a0a44';
+    ctx.strokeStyle = 'rgba(227,184,255,0.8)';
+    ctx.lineWidth = 1;
+    for (const oy of [-r * 0.35, r * 0.35]) {
+      ctx.beginPath();
+      ctx.rect(r * 0.35, oy - 2.5, r * 0.85, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = COLORS.orb;
+      ctx.beginPath();
+      ctx.arc(r * 1.2, oy, 3, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#2a0a44';
+    }
+    // Dome turret + orb core.
+    ctx.fillStyle = '#2a0a44';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.45, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = COLORS.orb;
+    ctx.shadowColor = COLORS.orb;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.2, 0, TAU);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // Blinking warning lights.
+    const blink = Math.sin(time * 5 + (e.seed || 0)) > 0;
+    ctx.fillStyle = blink ? '#ffd76a' : 'rgba(255,215,106,0.25)';
+    ctx.beginPath();
+    ctx.arc(-r * 0.55, r * 0.55, 2.5, 0, TAU);
+    ctx.arc(-r * 0.55, -r * 0.55, 2.5, 0, TAU);
+    ctx.fill();
+  }
+
+  // WEAVER — twin swept wings (front + rear pairs) + slender spine +
+  // cockpit slit, green glow. Reads nimble and fast.
+  drawWeaver(ctx, e, time, flash) {
+    void time;
+    const a = Math.atan2(e.vy, e.vx);
+    ctx.rotate(a);
+    const col = COLORS.weaver;
+    const r = e.r;
+    // Front wing pair.
+    const wg = ctx.createLinearGradient(-r, 0, r + 6, 0);
+    wg.addColorStop(0, flash ? '#ffffff' : '#1d9e5f');
+    wg.addColorStop(0.6, flash ? '#ffffff' : col);
+    wg.addColorStop(1, flash ? '#ffffff' : '#d2ffe2');
+    ctx.fillStyle = wg;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.moveTo(r + 6, 0);
+    ctx.lineTo(-r * 0.5, r * 1.15);
+    ctx.lineTo(-r * 0.15, r * 0.25);
+    ctx.closePath();
+    ctx.moveTo(r + 6, 0);
+    ctx.lineTo(-r * 0.5, -r * 1.15);
+    ctx.lineTo(-r * 0.15, -r * 0.25);
+    ctx.closePath();
+    ctx.fill();
+    // Rear wing pair (smaller, swept back).
+    ctx.fillStyle = flash ? '#ffffff' : '#1d9e5f';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.3, 0);
+    ctx.lineTo(-r * 1.05, r * 0.7);
+    ctx.lineTo(-r * 0.75, r * 0.15);
+    ctx.closePath();
+    ctx.moveTo(-r * 0.3, 0);
+    ctx.lineTo(-r * 1.05, -r * 0.7);
+    ctx.lineTo(-r * 0.75, -r * 0.15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // Slender fuselage spine.
+    ctx.fillStyle = flash ? '#ffffff' : '#0e5c34';
+    ctx.beginPath();
+    ctx.moveTo(r + 8, 0);
+    ctx.lineTo(-r * 0.8, r * 0.3);
+    ctx.lineTo(-r * 0.8, -r * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    // Cockpit slit.
+    ctx.fillStyle = '#eafff3';
+    ctx.beginPath();
+    ctx.ellipse(r * 0.25, 0, 4, 1.8, 0, 0, TAU);
+    ctx.fill();
+  }
+
+  // MAW — void tyrant: three stacked armor plates + curved mandible jaws
+  // with teeth + four gun turrets + big pulsing core + gold eyes + rim light.
+  drawMaw(ctx, e, time, flash) {
+    ctx.rotate(e.rot);
+    const col = COLORS.maw;
+    const r = e.r;
+    const n = 9;
+    const poly = (scale, rotOff) => {
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const ang = (i / n) * TAU + rotOff;
+        const rr = r * scale * (0.78 + 0.22 * Math.sin(e.seed * 40 + i * 2.7));
+        if (i === 0) ctx.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+        else ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+      }
+      ctx.closePath();
+    };
+    // Segmented hull — three stacked armor plates.
+    ctx.fillStyle = flash ? '#ffffff' : '#7a0e2e';
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 18;
+    poly(1, 0);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = flash ? '#ffffff' : col;
+    poly(0.72, 0.2);
+    ctx.fill();
+    ctx.fillStyle = flash ? '#ffffff' : '#ff5c7a';
+    poly(0.48, -0.15);
+    ctx.fill();
+    // Mandible jaws — twin curved blades at the front (+x).
+    ctx.strokeStyle = '#ffd76a';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    for (const s of [1, -1]) {
+      ctx.beginPath();
+      ctx.moveTo(r * 0.45, s * r * 0.38);
+      ctx.quadraticCurveTo(r * 0.95, s * r * 0.3, r * 1.08, s * r * 0.1);
+      ctx.stroke();
+    }
+    // Jaw teeth.
+    ctx.fillStyle = '#ffe3e8';
+    for (const s of [1, -1]) {
+      for (let k = 0; k < 3; k++) {
+        const tx = r * (0.6 + k * 0.16);
+        const ty = s * r * (0.32 - k * 0.07);
+        ctx.beginPath();
+        ctx.moveTo(tx - 3, ty);
+        ctx.lineTo(tx + 3, ty);
+        ctx.lineTo(tx, ty - s * 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    // Turrets — four small gun nests with orb cores.
+    for (const [tx, ty] of [[-r * 0.35, -r * 0.35], [r * 0.35, -r * 0.35], [-r * 0.35, r * 0.35], [r * 0.35, r * 0.35]]) {
+      ctx.fillStyle = '#2a0a44';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 5, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = COLORS.orb;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 2.2, 0, TAU);
+      ctx.fill();
+    }
+    // Core — big pulsing heart.
+    const pulse = 1 + 0.08 * Math.sin(time * 3);
+    const cg = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.34 * pulse);
+    cg.addColorStop(0, '#fff0f3');
+    cg.addColorStop(0.55, flash ? '#ffffff' : col);
+    cg.addColorStop(1, 'rgba(255,46,99,0)');
+    ctx.fillStyle = cg;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 22;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.34 * pulse, 0, TAU);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // Eyes + pupils.
+    ctx.fillStyle = '#ffd76a';
+    ctx.beginPath();
+    ctx.arc(-r * 0.28, -r * 0.25, 6, 0, TAU);
+    ctx.arc(r * 0.28, -r * 0.25, 6, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = '#1a0510';
+    ctx.beginPath();
+    ctx.arc(-r * 0.28, -r * 0.25, 2.8, 0, TAU);
+    ctx.arc(r * 0.28, -r * 0.25, 2.8, 0, TAU);
+    ctx.fill();
+    // Rim light.
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 2;
+    poly(1, 0);
+    ctx.stroke();
   }
 
   drawOrbs(ctx, game) {
