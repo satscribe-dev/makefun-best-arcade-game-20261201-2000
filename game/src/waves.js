@@ -45,7 +45,10 @@ export function wavePlan(n, mutation = null) {
     maw,
     total: drifters + chasers + spitters + weavers + maw,
     spawnInterval: Math.max(0.28, 0.55 - n * 0.05),
-    shardInterval: Math.max(0.35, 0.7 - n * 0.03) * shardMul,
+    // RETUNE (final integration): rain was 0.7 - n*0.03 — wave 1's whole
+    // shard supply (rain + kill drops) was ~15, below the 20 the cheapest
+    // shop upgrade costs. 0.5 base = ~40% more rain across all waves.
+    shardInterval: Math.max(0.35, 0.5 - n * 0.03) * shardMul,
     speedScale: (1 + (n - 1) * 0.06) * speedMul,
     emberChance: m && m.emberChance != null
       ? m.emberChance

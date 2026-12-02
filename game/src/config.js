@@ -46,6 +46,41 @@ export const PLAYER = {
   magnetR: 190,
 };
 
+// --- Pillar 3: environmental gravity (black hole) + tractor beam ---------
+export const GRAVITY = {
+  G: 12000000, // pull constant; see applyGravity() for the math
+  maxForce: 2400, // clamp: nothing accelerates faster than this, ever
+  // RETUNE (final integration playtest): influence was 650 — the hole
+  // dominated the whole arena, ate most of wave 1 (enemies + their shards)
+  // before the player could engage, and bent cross-hole shots ~21°.
+  // At 400 the hole is a LOCAL hazard: it eats what comes close, but
+  // drifters/shards off-axis pass freely and the economy survives.
+  influence: 400, // beyond this distance the hole does nothing (perf + feel)
+  horizonR: 30, // event-horizon radius (visual disk is 80)
+  playerMass: 0.45, // the ship is light: it feels the pull but fights it
+  // RETUNE: enemy/shard mass 0.7/1.0 -> 0.5 -> 0.35 — slow drifters and
+  // falling shards within ~150px still get eaten (the spectacle), but
+  // the rest of the wave reaches the player instead of starving the
+  // economy. (0.5 still ate 9/11 of wave 1 in ~5s: the wave cleared
+  // with bank 11, below the 20 the cheapest upgrade costs. The wave
+  // must last long enough to supply ~20 shards of rain + kill drops.)
+  enemyMass: 0.35,
+  // RETUNE: bullet/orb mass 1.0 -> 0.3 — a bullet passing at ~125px now
+  // bends ~5° (visible, compensable with a small lead) instead of ~21°
+  // (unhittable). The player and enemies keep their full pull.
+  bulletMass: 0.3,
+  orbMass: 0.3,
+  // RETUNE (final integration): shardMass 0.5 -> 0.35 — rain shards are
+  // the economy's main supply, and the hole was eating too many of them
+  // before the player could collect or sweep them (wave-1 bank 14).
+  shardMass: 0.35,
+  beamBonus: 1.5, // beamed shards pay 1.5x — the risk premium
+};
+export const BEAM = {
+  radius: 400, // shards within this radius are pulled while the beam is on
+  pullSpeed: 620, // px/s toward the ship — faster than the magnet (420)
+};
+
 export const SCORE = {
   shard: 50,
   ember: 150,
@@ -132,27 +167,27 @@ export const MUTATIONS = {
 // level; every upgrade is permanent for the rest of the run.
 export const SHOP_ITEMS = [
   {
-    id: 'fire', name: 'RAPID FIRE', icon: '»', color: '#aefcff',
+    id: 'fire', name: 'RAPID FIRE', color: '#aefcff',
     desc: 'Fire rate +15% per level. More rounds downrange, faster.',
     costs: [35, 300, 500], max: 3,
   },
   {
-    id: 'dmg', name: 'HEAVY ROUNDS', icon: '✦', color: '#ff9d5e',
+    id: 'dmg', name: 'HEAVY ROUNDS', color: '#ff9d5e',
     desc: 'Bullet damage +1 per level. Drifters pop in one hit at level 2.',
     costs: [35, 300, 500], max: 3,
   },
   {
-    id: 'mag', name: 'MAGNET COIL', icon: '◉', color: '#ffe14d',
+    id: 'mag', name: 'MAGNET COIL', color: '#ffe14d',
     desc: 'Pulls shards toward you always (+40% per level). No power-up needed.',
-    costs: [25, 250, 450], max: 3,
+    costs: [20, 250, 450], max: 3,
   },
   {
-    id: 'life', name: 'EXTRA HULL', icon: '+', color: '#ff6b9d',
+    id: 'life', name: 'EXTRA HULL', color: '#ff6b9d',
     desc: '+1 life right now, up to the 5-life cap. Survive one more hit.',
     costs: [50, 450], max: 2,
   },
   {
-    id: 'dash', name: 'SWIFT DASH', icon: '»»', color: '#7dff5e',
+    id: 'dash', name: 'SWIFT DASH', color: '#7dff5e',
     desc: 'Dash cooldown −25% per level. Dodge more, wait less.',
     costs: [35, 300], max: 2,
   },

@@ -8,7 +8,7 @@
 import { mulberry32 } from './random.js';
 import { COLORS, MUTATIONS, VIEW } from './config.js';
 import {
-  burst, makeChaser, makeDrifter, makeFloater, makeOrb, makePowerup, makeShard, makeSpitter, makeWeaver,
+  makeChaser, makeDrifter, makeFloater, makeOrb, makePowerup, makeShard, makeSpitter, makeWeaver,
 } from './entities.js';
 import { wavePlan } from './waves.js';
 
@@ -141,10 +141,14 @@ export function setupShot(game, name) {
     game.input.mouse.x = 640; game.input.mouse.y = 400;
     game.input.mouse.down = true;
     settle(game, 50);
+    // Pillar 3: gravity pulls the ship toward the hole during the 50-frame
+    // settle — re-pin it to the staged duel position (and zero velocity)
+    // so the boss composition holds.
+    p.x = 640; p.y = 520; p.vx = 0; p.vy = 0;
     // Wipe settle debris: a hit mid-sim leaves a shield burst + HIT floater
     // on the ship and a random shield drop in the HUD — the staged frame
     // must show the ship solid, with only the two intentional kill bursts.
-    game.particles = [];
+    game.particles.clear();
     game.floaters = [];
     game.lives = 2;
     p.shield = 0;
@@ -159,8 +163,8 @@ export function setupShot(game, name) {
     p.spreadT = 8;
     p.overdriveT = 6;
     // Fresh kill evidence, staged after the settle so nothing has faded.
-    burst(game.particles, 420, 300, COLORS.drifter, 30, 320, 0.8, 5);
-    burst(game.particles, 860, 340, COLORS.chaser, 24, 300, 0.7, 5);
+    game.particles.burst(420, 300, COLORS.drifter, 30, 320, 0.8, 5);
+    game.particles.burst(860, 340, COLORS.chaser, 24, 300, 0.7, 5);
     game.floaters.push(makeFloater(420, 280, '+100', COLORS.gold, 18));
     game.floaters.push(makeFloater(860, 320, '+150', COLORS.gold, 18));
     // Iter-4: close-up trio — one of each classic hostile staged near the
@@ -222,6 +226,11 @@ export function setupShot(game, name) {
     game.bank = 120;
     game.state = 'over';
     game.time = 4;
+    // Pillar 2: the staged shot must show the LANDED count-up, not 0 —
+    // gameOver() is never called here (state is set directly), so set the
+    // count-up state explicitly. overT = 1 also unlocks the NEW BEST line.
+    game.overScore = game.score;
+    game.overT = 1;
     settle(game, 10);
     game.state = 'over';
   } else {

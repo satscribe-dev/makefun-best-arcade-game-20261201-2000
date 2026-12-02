@@ -1,12 +1,14 @@
 // VOID HARVEST — the game itself. One job: rules, state, and the update loop.
 // States: title → playing → shop → playing → over. P pauses.
 import {
-  BRAVE_RADIUS, COLORS, COMBO_MAX, COMBO_WINDOW, MAX_LIVES,
+  BRAVE_RADIUS, COLORS, COMBO_MAX, COMBO_WINDOW, GRAVITY, BEAM, MAX_LIVES,
   PLAYER, SCORE, SHOP_ITEMS, SHOP_LAYOUT, VIEW,
 } from './config.js';
 import {
-  burst, circleHit, clamp, makeBullet, makeChaser, makeDrifter, makeFloater,
-  makeOrb, makePlayer, makePowerup, makeShard, makeSpitter, makeWeaver,
+  circleHit, clamp, createParticlePool, makeBlackHole, makeBullet, makeChaser,
+  makeDrifter, makeFloater, makeOrb, makePlayer, makePowerup, makeShard,
+  makeSpitter,
+  makeWeaver,
 } from './entities.js';
 import { buildQueue, rollMutation, waveName, wavePlan } from './waves.js';
 import { chance, liveRng, range } from './random.js';
@@ -37,6 +39,9 @@ export class Game {
     try {
       this.best = Number(window.localStorage.getItem('void-harvest-best') || 0) || 0;
     } catch { /* storage may be unavailable; best just stays 0 */ }
+    // Step 2: the particle pool is created ONCE here. resetRun() only
+    // clears it — the 500 objects are never re-allocated per run.
+    this.particles = createParticlePool(500);
     this.resetRun();
   }
 
@@ -57,7 +62,7 @@ export class Game {
     this.shards = [];
     this.orbs = [];
     this.powerups = [];
-    this.particles = [];
+    this.particles.clear(); // pool, pre-allocated in the constructor — never reassigned
     this.floaters = [];
     this.spawnQueue = [];
     this.waveTotal = 0;
@@ -66,8 +71,47 @@ export class Game {
     this.bannerT = 0;
     this.bannerText = '';
     this.objective = '';
-    this.shake = 0;
+    // --- Pillar 1: juice state ---------------------------------------------
+    // Trauma (0..1) drives screen shake. Squared falloff is deliberate: a
+    // trauma of 0.2 barely moves the camera, 1.0 slams it.
+    this.trauma = 0;
+    this.shakeT = 0; // noise clock — advances even during hit stop, so the
+                     // screen keeps trembling while the world is frozen
+    // Hit stop: seconds of frozen simulation. Decremented by rawDt (real
+    // time), never by the scaled dt, so it works identically in slow-mo.
+    this.hitStopT = 0;
     this.flashT = 0; // combo tier-up screen flash, decays in update()
+    // Shard fly-to-UI: the HUD chip the shards fly toward — Pillar 2 moved
+    // the chip into the top bar, so the target is the top-bar pill center
+    // (drawHud stores the live center on game every frame; this is only
+    // the fallback before the first HUD draw).
+    this.shardUiTarget = { x: VIEW.w - 97, y: 23 };
+    this.shardPopT = 0;
+    // --- Pillar 2: UI state -------------------------------------------------
+    // Hover is VISUAL only — it never changes shopSel (keyboard selection
+    // stays independent). -1 = nothing hovered; 0-4 = card, 5 = CONTINUE.
+    this.shopHover = -1;
+    // Per-element scale, lerped toward 1.05 when hovered/selected, 1.0 else.
+    // Six slots: 5 cards + CONTINUE. Numbers, never objects — no allocation.
+    this.cardScale = [1, 1, 1, 1, 1, 1];
+    // Boss ghost bar: 1.0 = full. Lerps toward real HP at 2.0/s (full bar
+    // catches up in 0.5s). Reset to 1 whenever no MAW is alive.
+    this.bossGhost = 1;
+    // Game-over count-up: 0 → score over 1.0s, eased. Set in gameOver().
+    this.overScore = 0;
+    this.overT = 0;
+    // --- Pillar 3: black hole + tractor beam --------------------------------
+    // Wave 1: the hole sits dead center. startWave() relocates it on
+    // every later wave. Created here (not in the constructor) so a new
+    // run always starts with a fresh, centered hole.
+    this.blackhole = makeBlackHole(this.rng, VIEW.w, VIEW.h);
+    this.spaceArmed = false; // Space must be released once after run start
+    this.bhSpawnT = 0; // suction-particle timer
+    // Death sequence (Step 3): zoom center + slow-mo/flash timers.
+    this.deathX = 0;
+    this.deathY = 0;
+    this.deathSlowmoT = 0;
+    this.deathFlashT = 0;
     this.clearT = 0;
     this.runTime = 0;
     this.slowmo = 1;
@@ -122,6 +166,14 @@ export class Game {
       this.spawnOne(this.spawnQueue.shift());
       opened++;
     }
+    // Pillar 3, Part 2: the hole relocates every wave — the arena's
+    // gravity center is never the same twice. Wave 1 keeps the center
+    // (the default); waves 2+ wander inside a safe box (never on top of
+    // the player's spawn, never under the HUD).
+    if (n > 1) {
+      this.blackhole = makeBlackHole(this.rng, VIEW.w, VIEW.h);
+      this.particles.burst(this.blackhole.x, this.blackhole.y, '#b45cff', 24, 240, 0.7, 4);
+    }
   }
 
   // --- Iter-5: shop + upgrades --------------------------------------------
@@ -129,6 +181,9 @@ export class Game {
   // next wave. The next wave's mutation is rolled HERE so the shop can
   // preview it ("NEXT: WAVE 4 — SWIFT").
   openShop() {
+    // Step 2: pay out shards already flying to the HUD first — they were
+    // earned, and the sweep below must not double-count them.
+    this.flushCollectingShards();
     // Iter-6: sweep uncollected field shards into the bank — shards the
     // player already earned don't vanish when the depot opens. Bank-only
     // (no score, no combo): the currency is preserved, the score is not
@@ -140,13 +195,20 @@ export class Game {
     this.shards.length = 0;
     this.state = 'shop';
     this.shopSel = 0;
-    this.shopMouseDown = false;
+    // (A1) shop-entry auto-buy fix: the player is usually still HOLDING
+    // the mouse button from firing when the wave clears. The click
+    // detector in handleKeys treats a held button as a fresh click on the
+    // shop's first frame, buying whatever card (or CONTINUE) sits under
+    // the cursor. Seeding shopMouseDown=true makes the held button
+    // "already seen" — only a genuinely NEW press after release can buy.
+    this.shopMouseDown = true;
     this.nextMutation = rollMutation(this.wave + 1, this.rng);
     this.sfx.powerup();
   }
 
   shopContinue() {
     this.state = 'playing';
+    this.spaceArmed = false; // Pillar 3: re-arm the beam for the new wave
     const mut = this.nextMutation;
     this.nextMutation = null;
     this.startWave(this.wave + 1, mut);
@@ -238,17 +300,59 @@ export class Game {
       : 1 + Math.min(this.combo, COMBO_MAX * 10) * 0.1;
   }
 
+  // --- Pillar 1, Step 1: trauma shake + hit stop ---------------------------
+  // Add trauma, clamped. Call sites pass small numbers for routine events
+  // and big ones for rare events — the square law does the rest.
+  addTrauma(amount) {
+    this.trauma = Math.min(1, this.trauma + amount);
+  }
+
+  // Freeze the simulation for `seconds` (0.03–0.05 is the sweet spot).
+  // The next update() calls return early until this drains.
+  addHitStop(seconds) {
+    // Take the max, don't add: two kills on the same frame shouldn't stack
+    // into a 0.1s freeze — that reads as a stutter, not an impact.
+    this.hitStopT = Math.max(this.hitStopT, seconds);
+  }
+
   // --- main update ----------------------------------------------------------
   update(rawDt) {
     this.time += rawDt;
+    this.shakeT += rawDt;
+
+    // --- Pillar 2: UI interpolation — runs FIRST, before the hit-stop
+    // check, on rawDt. Hit stop freezes the world, never the UI.
+    this.updateUi(rawDt);
+
+    // --- Pillar 3: the black hole is environment, not simulation — its
+    // spin and its suction stream keep animating during hit stop.
+    this.blackhole.spin += rawDt * 0.6;
+    this.bhSpawnT -= rawDt;
+    if (this.bhSpawnT <= 0) {
+      this.bhSpawnT = 0.12;
+      this.spawnSuctionParticles();
+    }
+
+    // --- Hit stop (Step 1): freeze the WORLD, not the presentation.
+    // render() still runs every frame and audio keeps playing, so the
+    // freeze reads as an impact beat, not a crash. Checked FIRST so a
+    // death hit-stop resolves before the slow-mo sequence begins.
+    if (this.hitStopT > 0) {
+      this.hitStopT -= rawDt;
+      return;
+    }
+
     const p = this.player;
     // Slow-time power-up scales the whole world's clock.
     this.slowmo = p.slowT > 0 ? 0.45 : 1;
     const dt = Math.min(rawDt, 0.05) * this.slowmo;
 
     if (this.bannerT > 0) this.bannerT -= rawDt;
-    if (this.shake > 0) this.shake = Math.max(0, this.shake - rawDt * 26);
+    // Trauma decays linearly (~0.8s from full to zero). Linear decay of a
+    // squared magnitude feels like a fast punch with a soft tail.
+    if (this.trauma > 0) this.trauma = Math.max(0, this.trauma - rawDt * 1.25);
     if (this.flashT > 0) this.flashT = Math.max(0, this.flashT - rawDt);
+    if (this.shardPopT > 0) this.shardPopT = Math.max(0, this.shardPopT - rawDt);
     if (this.comboT > 0) {
       this.comboT -= rawDt;
       if (this.comboT <= 0) this.combo = 0;
@@ -256,6 +360,26 @@ export class Game {
     // Score counts up toward the real total — the HUD always moves.
     this.displayScore += (this.score - this.displayScore) * Math.min(1, rawDt * 10);
     if (this.score - this.displayScore < 1) this.displayScore = this.score;
+
+    // --- Death sequence (Step 3): the world runs at 15% speed for 1.5s
+    // while the camera zooms in and the flash fades. No player input, no
+    // spawning, no wave-clear — only the world drifting in slow motion.
+    // Then the real game-over screen takes over.
+    if (this.state === 'dying') {
+      this.deathSlowmoT -= rawDt;
+      this.deathFlashT = Math.max(0, this.deathFlashT - rawDt / 1.5);
+      const sdt = Math.min(rawDt, 0.05) * 0.15; // death scale REPLACES slow-time (0.45 * 0.15 would nearly stop the world)
+      this.updateDebris(sdt);
+      this.updateBullets(sdt);
+      this.updateEnemies(sdt);
+      this.updateShards(sdt);
+      this.updateOrbs(sdt);
+      this.updatePowerups(sdt);
+      this.updateParticles(sdt);
+      this.updateFloaters(sdt);
+      if (this.deathSlowmoT <= 0) this.gameOver();
+      return;
+    }
 
     if (this.state !== 'playing') {
       this.updateAmbient(dt);
@@ -338,16 +462,57 @@ export class Game {
     this.meteors = this.meteors.filter((m) => m.life > 0);
   }
 
+  // --- Pillar 3: gravity ------------------------------------------------------
+  // Pure math, no state writes on the hole: f = G * mass / d², clamped.
+  // The squared early-out (d² > influence²) skips the sqrt for everything
+  // far away — most entities, most frames. Deterministic: no rng, no
+  // Math.random, so replays and staged shots behave identically.
+  applyGravity(e, dt, mass) {
+    const bh = this.blackhole;
+    const dx = bh.x - e.x, dy = bh.y - e.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > GRAVITY.influence * GRAVITY.influence || d2 < 1) return;
+    const d = Math.sqrt(d2);
+    const f = Math.min(GRAVITY.maxForce, (GRAVITY.G * mass) / d2);
+    e.vx += (dx / d) * f * dt;
+    e.vy += (dy / d) * f * dt;
+  }
+
+  // Suction stream: 2 particles per 0.12s, spawned on a ring at r 100-140
+  // with an inward + tangential velocity — they spiral into the hole.
+  // 2 per 0.12s = ~17/s, each living 0.8s: ~14 alive at once. Cheap.
+  spawnSuctionParticles() {
+    const bh = this.blackhole;
+    for (let i = 0; i < 2; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 100 + Math.random() * 40;
+      const x = bh.x + Math.cos(a) * r;
+      const y = bh.y + Math.sin(a) * r;
+      const inward = 260 + Math.random() * 120;
+      const tang = 140 + Math.random() * 80;
+      const vx = -Math.cos(a) * inward - Math.sin(a) * tang;
+      const vy = -Math.sin(a) * inward + Math.cos(a) * tang;
+      this.particles.spawnDirected(x, y, vx, vy, '#b45cff', 0.8, 2.5);
+    }
+  }
+
   updatePlayer(dt, rawDt) {
     const p = this.player;
     const input = this.input;
     if (!p.alive) return;
 
     // Timers tick on real time.
-    for (const k of ['fireCd', 'dashCd', 'invuln', 'shield', 'spreadT', 'magnetT', 'slowT', 'overdriveT']) {
+    for (const k of ['fireCd', 'dashCd', 'invuln', 'shield', 'spreadT', 'magnetT', 'slowT', 'overdriveT', 'muzzleT']) {
       if (p[k] > 0) p[k] -= rawDt;
     }
     if (p.dashTime > 0) p.dashTime -= rawDt;
+
+    // Pillar 3, Part 1: Space is the tractor beam. Arming rule: Space must
+    // be released once after a run/wave starts, so a player holding Space
+    // through the title screen doesn't open wave 1 with the beam on and
+    // the gun silent. (shopContinue() re-arms per wave.)
+    if (!this.spaceArmed && !input.down(' ')) this.spaceArmed = true;
+    p.isHarvesting = this.spaceArmed && input.down(' ') && this.state === 'playing';
 
     // Aim at the mouse; movement with WASD/arrows.
     p.angle = Math.atan2(input.mouse.y - p.y, input.mouse.x - p.x);
@@ -372,6 +537,33 @@ export class Game {
     if (p.x <= 20 || p.x >= VIEW.w - 20) p.vx = 0;
     if (p.y <= 84 || p.y >= VIEW.h - 20) p.vy = 0;
 
+    // Pillar 3, Part 2: the hole pulls the ship, and touching the horizon
+    // hurts. The invuln guard is load-bearing: damagePlayer() has NO
+    // invuln guard of its own (its callers guard), so without it the
+    // horizon would eat all 3 lives in 3 frames. One hit + a 600 px/s
+    // knockback away from the center, then the invuln window blocks the
+    // chain while the knockback carries the ship clear.
+    // EJECT (playtest finding, final integration): a 600 px/s knockback
+    // alone CANNOT escape the hole — gravity at the horizon is ~1080
+    // px/s² (clamped), so the ship is sucked straight back in and dies
+    // on the next touch after invuln expires. The hit therefore also
+    // throws the ship 200px clear of the hole along the knockback
+    // direction (clamped to the arena). At 200px the pull is ~135 px/s²
+    // and the ship's thrust beats it comfortably.
+    this.applyGravity(p, dt, GRAVITY.playerMass);
+    const bh = this.blackhole;
+    const dbh = Math.hypot(bh.x - p.x, bh.y - p.y);
+    if (p.invuln <= 0 && dbh < GRAVITY.horizonR + p.r) {
+      this.damagePlayer(bh.x, bh.y);
+      const kd = Math.hypot(p.x - bh.x, p.y - bh.y) || 1;
+      const ex = kd > 1 ? (p.x - bh.x) / kd : 0;
+      const ey = kd > 1 ? (p.y - bh.y) / kd : -1;
+      p.x = clamp(bh.x + ex * 200, 20, VIEW.w - 20);
+      p.y = clamp(bh.y + ey * 200, 84, VIEW.h - 20);
+      p.vx = ex * 600;
+      p.vy = ey * 600;
+    }
+
     // Dash: a burst of speed plus brief invulnerability, on a cooldown.
     if (input.dashing && p.dashCd <= 0 && p.dashTime <= 0) {
       const dx = mv.x !== 0 || mv.y !== 0 ? mv.x : Math.cos(p.angle);
@@ -382,7 +574,7 @@ export class Game {
       p.dashTime = PLAYER.dashTime;
       p.dashCd = this.dashCooldown();
       p.invuln = Math.max(p.invuln, 0.25);
-      burst(this.particles, p.x, p.y, COLORS.ship, 10, 200, 0.4, 3);
+      this.particles.burst(p.x, p.y, COLORS.ship, 10, 200, 0.4, 3);
       this.sfx.dash();
     }
 
@@ -393,7 +585,8 @@ export class Game {
     // Fire toward the mouse; triple shot while the power-up lasts.
     // OVERDRIVE: ~2x fire rate and faster rounds. RAPID FIRE shop upgrade
     // stacks on top (fireRate() applies the upgrade multiplier).
-    if (input.firing && p.fireCd <= 0) {
+    // Pillar 3: while the beam is on the gun is SILENT — the trade-off.
+    if (!p.isHarvesting && input.firing && p.fireCd <= 0) {
       p.fireCd = p.overdriveT > 0 ? this.fireRate() * 0.55 : this.fireRate();
       const bSpeed = p.overdriveT > 0 ? PLAYER.bulletSpeed * 1.35 : PLAYER.bulletSpeed;
       const spread = p.spreadT > 0 ? [-0.16, 0, 0.16] : [0];
@@ -403,6 +596,9 @@ export class Game {
         this.bullets.push(makeBullet(bx, by, p.angle + off, bSpeed));
       }
       this.stats.shots += spread.length;
+      // Step 1+2: every shot thumps the camera a touch and lights the muzzle.
+      this.addTrauma(0.08);
+      p.muzzleT = 0.05;
       this.sfx.shoot();
     }
   }
@@ -421,7 +617,15 @@ export class Game {
     this.shardT -= dt;
     if (this.shardT <= 0) {
       this.shardT = plan.shardInterval * range(this.rng, 0.7, 1.3);
-      this.shards.push(makeShard(this.rng, VIEW.w, VIEW.h, chance(this.rng, plan.emberChance) ? 'ember' : 'star'));
+      // PILLAR 3 / RETUNE 3: rain falls in pairs. The black hole eats ~40%
+      // of lone rain shards and an 8s wave-1 only spawns ~17, so one shard
+      // per tick starved the first shop (bank 6-14 across 8 playtest runs).
+      // A pair per tick doubles the supply without a denser tick rate, and
+      // a cluster is exactly what the tractor beam is for.
+      const s1 = makeShard(this.rng, VIEW.w, VIEW.h, chance(this.rng, plan.emberChance) ? 'ember' : 'star');
+      const s2 = makeShard(this.rng, VIEW.w, VIEW.h, chance(this.rng, plan.emberChance) ? 'ember' : 'star');
+      s2.x = Math.min(VIEW.w - 40, Math.max(40, s1.x + range(this.rng, -60, 60)));
+      this.shards.push(s1, s2);
     }
   }
 
@@ -430,6 +634,16 @@ export class Game {
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.life -= dt;
+    }
+    // Pillar 3: bullets bend toward the hole — and die in it. The filter
+    // below already drops life <= 0, so setting life = 0 IS the removal.
+    const bh = this.blackhole;
+    for (const b of this.bullets) {
+      this.applyGravity(b, dt, GRAVITY.bulletMass);
+      if (Math.hypot(bh.x - b.x, bh.y - b.y) < GRAVITY.horizonR + 4) {
+        b.life = 0;
+        this.particles.burst(b.x, b.y, '#b45cff', 4, 120, 0.4, 3);
+      }
     }
     this.bullets = this.bullets.filter((b) => b.life > 0 && b.x > -20 && b.x < VIEW.w + 20 && b.y > -20 && b.y < VIEW.h + 20);
 
@@ -442,9 +656,9 @@ export class Game {
           e.hp -= this.bulletDamage();
           e.flash = 0.09;
           this.stats.hits += 1;
-          burst(this.particles, b.x, b.y, '#ffffff', 3, 120, 0.25, 2);
+          this.particles.burst(b.x, b.y, '#ffffff', 3, 120, 0.25, 2);
           // Boss hits shake the screen — every MAW hit lands heavy.
-          if (e.type === 'maw') this.shake = Math.min(14, this.shake + 1.5);
+          if (e.type === 'maw') this.addTrauma(0.5);
           if (e.hp <= 0) this.killEnemy(e);
           break;
         }
@@ -461,9 +675,12 @@ export class Game {
     this.addScore(e.score, e.x, e.y, `+${e.score}`);
     const col = e.type === 'maw' ? COLORS.maw : e.type === 'chaser' ? COLORS.chaser : e.type === 'spitter' ? COLORS.spitter : e.type === 'weaver' ? COLORS.weaver : COLORS.drifter;
     // Iter-3: explosions are BIG — nearly double the particles, bigger shake.
-    burst(this.particles, e.x, e.y, col, e.type === 'maw' ? 70 : 34, 320, 0.8, 5);
-    if (e.type === 'maw') burst(this.particles, e.x, e.y, '#ffffff', 24, 380, 0.6, 4);
-    this.shake = Math.min(14, this.shake + (e.type === 'maw' ? 16 : 6));
+    this.particles.burst(e.x, e.y, col, e.type === 'maw' ? 70 : 34, 320, 0.8, 5);
+    if (e.type === 'maw') this.particles.burst(e.x, e.y, '#ffffff', 24, 380, 0.6, 4);
+    // Step 1: kill trauma + hit stop. Hit stop only during live play — a
+    // kill inside the death slow-mo must not freeze the dying countdown.
+    this.addTrauma(e.type === 'maw' ? 0.6 : 0.25);
+    if (this.state === 'playing') this.addHitStop(0.04);
     this.sfx.explosion();
     // A drifter splits into two small ones — the field never thins for free.
     if (e.type === 'drifter' && e.r > 26) {
@@ -497,7 +714,18 @@ export class Game {
       s.vy = 30;
     } else if (roll < 0.6) {
       // Iter-5: RICH FIELD doubles kill shard drops (dropMul on the plan).
-      const n = Math.max(1, Math.round(2 * (this.plan.dropMul || 1)));
+      // Final integration: 2 -> 3 base stars — wave 1's supply was ~15
+      // against the 20 the cheapest upgrade costs; kills must feed the
+      // harvest loop, not just clear the field.
+      // PILLAR 3 / RETUNE 2: kills are the active player's income. Wave 1
+      // yields only ~7-10 kills and the rain supply is capped by the short
+      // wave, so 3 stars/kill (~0.9 avg) starved the first shop (bank 6-14
+      // across 6 playtest runs; a passive 55s wave proved the rain CAN
+      // supply 29, but only when a stalled orbiter stretches the wave).
+      // 6 stars/kill (~1.8 avg) puts an active player at ~13-18 from kills
+      // + ~10 rain = 23-28, clearing the 20-shard cheapest tier-1 (Magnet)
+      // without touching prices.
+      const n = Math.max(1, Math.round(6 * (this.plan.dropMul || 1)));
       for (let i = 0; i < n; i++) {
         const s = makeShard(this.rng, VIEW.w, VIEW.h, 'star');
         s.x = e.x + range(this.rng, -20, 20);
@@ -555,6 +783,18 @@ export class Game {
           }
         }
       }
+      // Pillar 3, Part 2: the hole pulls every enemy — and eats them.
+      // Eaten silently: no score, no shards, no floater. The spitter at
+      // hover is exempt (it never moves), and the MAW is exempt from being
+      // EATEN (it still gets pulled — a slow boss spiral is the point).
+      if (e.type !== 'spitter') {
+        this.applyGravity(e, dt, GRAVITY.enemyMass);
+        const dbh = Math.hypot(this.blackhole.x - e.x, this.blackhole.y - e.y);
+        if (dbh < GRAVITY.horizonR + e.r && e.type !== 'maw') {
+          e.hp = 0; // eaten: the filter below drops it, no payout
+          this.particles.burst(e.x, e.y, '#b45cff', 10, 180, 0.5, 4);
+        }
+      }
       // Enemy touches the player: a clear reason for every death.
       // Kill the enemy FIRST so its score lands before damagePlayer() — the
       // game-over best-score save must count the kill that happened on the
@@ -567,11 +807,51 @@ export class Game {
     this.enemies = this.enemies.filter((e) => e.hp > 0 && e.y < VIEW.h + 80 && e.x > -80 && e.x < VIEW.w + 80);
   }
 
+    // Step 2 edge cases: shards mid-flight to the HUD must never be lost.
+  // Pays them out immediately (score + bank, no visual) — called from the
+  // death sequence and from openShop's sweep, which both end live play.
+  // Shares the arrival payout exactly, minus the burst/sound/pop.
+  flushCollectingShards() {
+    for (const s of this.shards) {
+      if (s.state !== 'collecting') continue;
+      this.collected += 1;
+      this.bank += 1;
+      this.addScore(s.pts, this.shardUiTarget.x, this.shardUiTarget.y - 10, s.label);
+    }
+    this.shards = this.shards.filter((s) => s.state !== 'collecting');
+  }
+
   updateShards(dt) {
     const p = this.player;
     const magnetR = this.magnetRadius();
+    const bh = this.blackhole;
     for (const s of this.shards) {
       s.rot += s.vr * dt;
+      // --- Step 2: collecting shards fly a Bézier to the HUD counter.
+      // 0.45s, fixed schedule — t goes 0 → 1 and the shard ALWAYS arrives.
+      // During flight the shard ignores drift, magnet, and despawn.
+      if (s.state === 'collecting') {
+        s.collectT += dt / 0.45;
+        const t = Math.min(1, s.collectT);
+        const u = 1 - t;
+        // Quadratic Bézier: B(t) = u²·start + 2u·t·control + t²·target.
+        // Cheap (a dozen multiplies), no allocation, no tween library.
+        s.x = u * u * s.sx + 2 * u * t * s.cx + t * t * this.shardUiTarget.x;
+        s.y = u * u * s.sy + 2 * u * t * s.cy + t * t * this.shardUiTarget.y;
+        if (t >= 1) {
+          // ARRIVAL: this is the payday. Score, bank, combo floater,
+          // sound, and the HUD pop all fire here — the UI visibly gets fed.
+          this.collected += 1;
+          this.bank += 1;
+          this.addScore(s.pts, this.shardUiTarget.x, this.shardUiTarget.y - 10, s.label);
+          if (s.label.startsWith('BRAVE')) this.sfx.brave();
+          else this.sfx.collect(this.combo);
+          this.particles.burst(this.shardUiTarget.x, this.shardUiTarget.y, '#ffd76a', 6, 140, 0.4, 3);
+          this.shardPopT = 0.18;
+          s.y = VIEW.h + 999; // consumed below by the existing filter
+        }
+        continue; // skip drift / magnet / touch while flying
+      }
       if (magnetR > 0 && p.alive) {
         const dx = p.x - s.x;
         const dy = p.y - s.y;
@@ -581,30 +861,64 @@ export class Game {
           s.y += (dy / d) * 420 * dt;
         }
       }
+      // Pillar 3: gravity bends every shard's drift, and the beam yanks
+      // them at 620 px/s (faster than the magnet's 420). A shard the beam
+      // touches is MARKED beamed — the mark is what pays 1.5x at touch.
+      this.applyGravity(s, dt, GRAVITY.shardMass);
+      if (p.isHarvesting && p.alive) {
+        const dx = p.x - s.x, dy = p.y - s.y;
+        const d = Math.hypot(dx, dy);
+        if (d < BEAM.radius && d > 1) {
+          s.x += (dx / d) * BEAM.pullSpeed * dt;
+          s.y += (dy / d) * BEAM.pullSpeed * dt;
+          s.beamed = true;
+        }
+      }
       s.x += s.vx * dt;
       s.y += s.vy * dt;
+      // Pillar 3: the horizon EATS drifting shards silently — no payout,
+      // no floater, just a violet gulp. The y = VIEW.h + 999 trick is the
+      // same one the arrival branch uses: the filter below drops it.
+      if (Math.hypot(bh.x - s.x, bh.y - s.y) < GRAVITY.horizonR + s.r) {
+        this.particles.burst(s.x, s.y, '#b45cff', 4, 120, 0.4, 3);
+        s.y = VIEW.h + 999;
+        continue;
+      }
       if (s.y > VIEW.h + 24 || s.x < -30 || s.x > VIEW.w + 30) continue;
       if (p.alive && circleHit(s, { x: p.x, y: p.y, r: p.r + 10 })) {
-        s.y = VIEW.h + 999; // consumed below
-        this.collected += 1;
-        this.bank += 1; // Iter-5: every shard is shop currency too
+        // TOUCH: don't collect yet — launch the shard toward the HUD.
+        // Everything decided NOW (points, BRAVE) is stored on the shard,
+        // because by arrival time the enemy that made it BRAVE is gone.
+        s.state = 'collecting';
+        s.collectT = 0;
+        s.sx = s.x; s.sy = s.y; // flight start
+        // Control point: midpoint pushed sideways, so the path arcs instead
+        // of cutting straight. Random side per shard = organic, non-uniform.
+        const tx = this.shardUiTarget.x, ty = this.shardUiTarget.y;
+        const mx = (s.x + tx) / 2, my = (s.y + ty) / 2;
+        const dx = tx - s.x, dy = ty - s.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const bend = (60 + Math.random() * 60) * side;
+        s.cx = mx + (-dy / len) * bend;
+        s.cy = my + (dx / len) * bend;
+        // Score math happens HERE (touch time), payout happens on arrival.
+        // Pillar 3: a beamed shard pays 1.5x — the risk premium, locked in
+        // at touch so the flush path (death/shop) pays the same amount.
         this.bumpCombo();
         const mult = this.comboMult();
-        let pts = Math.round(s.value * mult);
-        let label = `+${pts}`;
-        // BRAVE: the shard sat within arm's reach of a live enemy.
+        s.pts = Math.round(s.value * mult * (s.beamed ? GRAVITY.beamBonus : 1));
         const near = this.enemies.some((e) => Math.hypot(e.x - s.x, e.y - s.y) < BRAVE_RADIUS + e.r);
         if (near) {
           this.brave += 1;
-          pts += SCORE.braveBonus;
-          label = `BRAVE +${pts}`;
-          this.sfx.brave();
-          burst(this.particles, s.x, s.y, '#ffd76a', 10, 180, 0.5, 3);
+          s.pts += SCORE.braveBonus;
+          s.label = s.beamed ? `BRAVE BEAM +${s.pts}` : `BRAVE +${s.pts}`;
         } else {
-          this.sfx.collect(this.combo);
-          burst(this.particles, s.x, s.y, s.color, 6, 140, 0.4, 3);
+          s.label = s.beamed ? `BEAM +${s.pts}` : `+${s.pts}`;
         }
-        this.addScore(pts, s.x, s.y, label);
+        // Tiny sparkle on touch — the shard is "caught", not yet banked.
+        // Beamed catches sparkle harder: 10 particles, not 4.
+        this.particles.burst(s.x, s.y, s.color, s.beamed ? 10 : 4, 120, 0.3, 2);
       }
     }
     this.shards = this.shards.filter((s) => s.y < VIEW.h + 30 && s.x > -30 && s.x < VIEW.w + 30);
@@ -619,6 +933,15 @@ export class Game {
       if (p.alive && p.invuln <= 0 && circleHit(o, p)) {
         o.life = 0;
         this.damagePlayer(o.x, o.y);
+      }
+    }
+    // Pillar 3: orbs bend toward the hole — and die in it.
+    const bh = this.blackhole;
+    for (const o of this.orbs) {
+      this.applyGravity(o, dt, GRAVITY.orbMass);
+      if (Math.hypot(bh.x - o.x, bh.y - o.y) < GRAVITY.horizonR + 6) {
+        o.life = 0;
+        this.particles.burst(o.x, o.y, '#b45cff', 4, 120, 0.4, 3);
       }
     }
     this.orbs = this.orbs.filter((o) => o.life > 0 && o.x > -20 && o.x < VIEW.w + 20 && o.y > -20 && o.y < VIEW.h + 20);
@@ -650,19 +973,14 @@ export class Game {
       this.addScore(250, p.x, p.y - 30, '+1 LIFE');
     }
     this.floaters.push(makeFloater(p.x, p.y - 34, u.label, u.color, 18));
-    burst(this.particles, p.x, p.y, u.color, 14, 200, 0.5, 3);
+    this.particles.burst(p.x, p.y, u.color, 14, 200, 0.5, 3);
     this.sfx.powerup();
   }
 
   updateParticles(dt) {
-    for (const pt of this.particles) {
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.vx *= 0.98;
-      pt.vy *= 0.98;
-      pt.life -= dt;
-    }
-    this.particles = this.particles.filter((pt) => pt.life > 0);
+    // Step 2: the pool updates in place — the old filter() allocated a
+    // new array every frame. Dead particles are just skipped by draw().
+    this.particles.update(dt);
   }
 
   updateFloaters(dt) {
@@ -678,9 +996,9 @@ export class Game {
     if (p.shield > 0) {
       p.shield = 0;
       p.invuln = 1.2;
-      burst(this.particles, p.x, p.y, COLORS.powerShield, 22, 260, 0.6, 4);
+      this.particles.burst(p.x, p.y, COLORS.powerShield, 22, 260, 0.6, 4);
       this.floaters.push(makeFloater(p.x, p.y - 30, 'SHIELD DOWN', COLORS.powerShield, 18));
-      this.shake = Math.min(14, this.shake + 6);
+      this.addTrauma(0.4); // blocked hit — lighter than a real one
       this.sfx.hit();
       return;
     }
@@ -689,15 +1007,25 @@ export class Game {
     this.comboT = 0;
     this.streak = 0; // a hit ends the kill-streak
     p.invuln = PLAYER.invulnTime;
-    burst(this.particles, p.x, p.y, COLORS.ship, 30, 320, 0.8, 4);
-    burst(this.particles, p.x, p.y, COLORS.danger, 16, 220, 0.6, 3);
-    this.shake = 14;
+    this.particles.burst(p.x, p.y, COLORS.ship, 30, 320, 0.8, 4);
+    this.particles.burst(p.x, p.y, COLORS.danger, 16, 220, 0.6, 3);
     this.sfx.hit();
     if (this.lives <= 0) {
+      // --- Step 3: death sequence. Hit stop FIRST (0.08s frozen impact),
+      // then 1.5s of slow-mo with the camera zooming in. gameOver() is NOT
+      // called here — the dying branch in update() ends the sequence.
       p.alive = false;
-      burst(this.particles, p.x, p.y, COLORS.ship, 60, 420, 1.1, 5);
-      this.gameOver();
+      this.particles.burst(p.x, p.y, COLORS.ship, 60, 420, 1.1, 5);
+      this.addHitStop(0.08);
+      this.addTrauma(1.0);
+      this.deathX = p.x;
+      this.deathY = p.y;
+      this.deathSlowmoT = 1.5;
+      this.deathFlashT = 1.0;
+      this.flushCollectingShards();
+      this.state = 'dying';
     } else {
+      this.addTrauma(0.7);
       this.floaters.push(makeFloater(p.x, p.y - 30, `HIT — ${this.lives} ${this.lives === 1 ? 'LIFE' : 'LIVES'} LEFT`, COLORS.danger, 18));
     }
     void fromX;
@@ -719,8 +1047,56 @@ export class Game {
     }
   }
 
+  // --- Pillar 2: UI interpolation -------------------------------------------
+  // Runs on rawDt, BEFORE the hit-stop check and outside the slow-mo
+  // scaling — hover, ghost bars, and count-ups never freeze with the world
+  // and never slow down with it. (shardPopT decay already lives in update(),
+  // so it is not duplicated here.)
+  updateUi(rawDt) {
+    // --- Shop hover + card scales (only while the depot is open)
+    if (this.state === 'shop') {
+      const mx = this.input.mouse.x, my = this.input.mouse.y;
+      let hov = -1;
+      for (let i = 0; i < 5; i++) {
+        const cx = SHOP_LAYOUT.x0 + i * (SHOP_LAYOUT.cardW + SHOP_LAYOUT.gap);
+        if (mx >= cx && mx <= cx + SHOP_LAYOUT.cardW && my >= SHOP_LAYOUT.y && my <= SHOP_LAYOUT.y + SHOP_LAYOUT.cardH) hov = i;
+      }
+      const bx = VIEW.w / 2 - SHOP_LAYOUT.btnW / 2;
+      if (mx >= bx && mx <= bx + SHOP_LAYOUT.btnW && my >= SHOP_LAYOUT.btnY && my <= SHOP_LAYOUT.btnY + SHOP_LAYOUT.btnH) hov = 5;
+      // Sound ONLY on change — a blip every frame while hovering would
+      // be a dentist's drill. Entering a card = one soft tick.
+      if (hov !== this.shopHover && hov >= 0) this.sfx.blip(880, 1320, 0.06, 'sine', 0.35);
+      this.shopHover = hov;
+      for (let i = 0; i < 6; i++) {
+        const target = (i === this.shopHover || i === this.shopSel) ? 1.05 : 1;
+        // Lerp, don't snap: ~12/s approaches the target in ~0.15s, which
+        // feels responsive without popping.
+        this.cardScale[i] += (target - this.cardScale[i]) * Math.min(1, rawDt * 12);
+      }
+    }
+    // --- Boss ghost bar: linear catch-up at 2.0/s (full bar in 0.5s).
+    // Linear, not exponential — exponential never quite arrives, and the
+    // ghost visibly lagging forever looks broken. Linear arrives exactly.
+    const maw = this.enemies.find((e) => e.type === 'maw');
+    if (maw) {
+      const target = maw.hp / maw.maxHp;
+      this.bossGhost += Math.max(-rawDt * 2, Math.min(rawDt * 2, target - this.bossGhost));
+    } else {
+      this.bossGhost = 1; // no boss: re-arm full for the next one
+    }
+    // --- Game-over count-up: easeOutCubic over 1.0s.
+    if (this.state === 'over') {
+      this.overT += rawDt;
+      const t = Math.min(1, this.overT / 1.0);
+      const e = 1 - Math.pow(1 - t, 3);
+      this.overScore = this.score * e;
+    }
+  }
+
   gameOver() {
     this.state = 'over';
+    this.overScore = 0; // count-up starts at 0, runs in updateUi()
+    this.overT = 0;
     this.sfx.gameOver();
     if (this.score > this.best) {
       this.best = Math.floor(this.score);
@@ -732,6 +1108,8 @@ export class Game {
 
   // --- input-driven transitions, called from the main loop ------------------
   handleKeys() {
+    // Step 3: no input is accepted while the death cinematic plays.
+    if (this.state === 'dying') return;
     const input = this.input;
     if (this.state === 'title' && (input.wasPressed('enter') || input.wasPressed(' '))) {
       this.start();

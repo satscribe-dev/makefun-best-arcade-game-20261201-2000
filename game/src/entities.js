@@ -1,6 +1,6 @@
 // VOID HARVEST — entity factories. One job: build the things that fly.
 // Plain objects only; the Game class owns all update/collision logic.
-import { COLORS } from './config.js';
+import { COLORS, GRAVITY } from './config.js';
 import { intRange, pick, range } from './random.js';
 
 // --- player ---------------------------------------------------------------
@@ -20,6 +20,8 @@ export function makePlayer(x, y) {
     magnetT: 0,
     slowT: 0,
     overdriveT: 0,
+    muzzleT: 0, // seconds of muzzle flash left (Step 2)
+    isHarvesting: false, // Pillar 3: holding the tractor beam (Space)
     alive: true,
     trail: [], // recent positions for the engine trail
   };
@@ -37,10 +39,27 @@ export function makeShard(rng, w, h, kind = 'star') {
     vy: range(rng, 46, 96),
     r: ember ? 12 : 9,
     value: ember ? 150 : 50,
+    state: 'falling', // 'falling' | 'collecting' (Step 2 Bézier) — explicit now
+    beamed: false, // true if the beam pulled it: +50% payout on touch
     rot: range(rng, 0, Math.PI * 2),
     vr: range(rng, -2.4, 2.4),
     pulse: range(rng, 0, Math.PI * 2),
     color: ember ? COLORS.ember : COLORS.shard,
+  };
+}
+
+// --- Pillar 3: the black hole ------------------------------------------------
+// NOT in the enemies array: it has no HP, no flash, no death. One object,
+// owned by Game (game.blackhole), relocated every wave. The visual disk
+// (r 80) is bigger than the event horizon (30) on purpose: the disk is the
+// warning, the horizon is the danger.
+export function makeBlackHole(rng, w, h) {
+  return {
+    kind: 'blackhole',
+    x: w / 2,
+    y: h / 2,
+    r: GRAVITY.horizonR,
+    spin: rng() * Math.PI * 2, // random starting angle for the arcs
   };
 }
 
@@ -170,23 +189,86 @@ export function makePowerup(rng, x, y, kind = null) {
   };
 }
 
-// --- particles & floating text --------------------------------------------
-export function makeParticle(x, y, color, speed = 220, life = 0.6, size = 3) {
-  const a = Math.random() * Math.PI * 2;
-  const s = speed * (0.3 + Math.random() * 0.7);
+// --- particle pool ----------------------------------------------------------
+// WHY A POOL: the old code did `parts.push(makeParticle(...))` per particle
+// (34 per kill, 70 per MAW) plus `particles.filter()` every frame. That is
+// two allocations per particle per frame — exactly the GC spikes that show
+// up as micro-stutters mid-wave. The pool pre-allocates 500 plain objects
+// once at startup; spawn/update/draw only ever WRITE fields. Zero
+// allocation during gameplay, forever. 500 is generous: a MAW kill (70) +
+// a wave-clear burst + shard sparkles rarely exceed ~250 live at once.
+// If it ever fills, spawn() overwrites the oldest — a dropped ember is
+// invisible, a GC pause is not.
+export function createParticlePool(size = 500) {
+  const items = [];
+  for (let i = 0; i < size; i++) {
+    // life <= 0 means "dead / free slot". All other fields are scratch.
+    items.push({ x: 0, y: 0, vx: 0, vy: 0, life: 0, maxLife: 1, size: 3, color: '#fff' });
+  }
   return {
-    kind: 'particle',
-    x, y,
-    vx: Math.cos(a) * s,
-    vy: Math.sin(a) * s,
-    life, maxLife: life,
-    size: size * (0.6 + Math.random() * 0.8),
-    color,
+    items,
+    cursor: 0, // ring pointer — next slot to try first
+    // Write one particle into a dead slot. Returns false only if the pool
+    // is genuinely full (then the caller may overwrite or drop — never throw).
+    spawn(x, y, color, speed = 220, life = 0.6, size = 3) {
+      for (let k = 0; k < items.length; k++) {
+        const pt = items[(this.cursor + k) % items.length];
+        if (pt.life <= 0) {
+          const a = Math.random() * Math.PI * 2;
+          const s = speed * (0.3 + Math.random() * 0.7);
+          pt.x = x; pt.y = y;
+          pt.vx = Math.cos(a) * s;
+          pt.vy = Math.sin(a) * s;
+          pt.life = life; pt.maxLife = life;
+          pt.size = size * (0.6 + Math.random() * 0.8);
+          pt.color = color;
+          this.cursor = (this.cursor + k + 1) % items.length;
+          return true;
+        }
+      }
+      return false; // pool full — drop it, don't grow
+    },
+    // Pillar 3: write ONE particle with an explicit velocity (suction
+    // stream into the hole). Same slot discipline as spawn() — a dead
+    // slot, or false when the pool is full.
+    spawnDirected(x, y, vx, vy, color, life = 0.8, size = 3) {
+      for (let k = 0; k < items.length; k++) {
+        const pt = items[(this.cursor + k) % items.length];
+        if (pt.life <= 0) {
+          pt.x = x; pt.y = y;
+          pt.vx = vx; pt.vy = vy;
+          pt.life = life; pt.maxLife = life;
+          pt.size = size;
+          pt.color = color;
+          this.cursor = (this.cursor + k + 1) % items.length;
+          return true;
+        }
+      }
+      return false;
+    },
+    // Same signature as the old free function, so call sites barely change.
+    burst(x, y, color, n, speed = 240, life = 0.6, size = 3) {
+      for (let i = 0; i < n; i++) this.spawn(x, y, color, speed, life, size);
+    },
+    // In-place integration. No filter, no new array — dead particles are
+    // just skipped by draw(). Friction 0.98/frame is the old value, kept.
+    update(dt) {
+      for (let i = 0; i < items.length; i++) {
+        const pt = items[i];
+        if (pt.life <= 0) continue;
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.vx *= 0.98;
+        pt.vy *= 0.98;
+        pt.life -= dt;
+      }
+    },
+    // Free every slot (run start / staged-shot wipe). No allocation.
+    clear() {
+      for (let i = 0; i < items.length; i++) items[i].life = 0;
+      this.cursor = 0;
+    },
   };
-}
-
-export function burst(parts, x, y, color, n, speed = 240, life = 0.6, size = 3) {
-  for (let i = 0; i < n; i++) parts.push(makeParticle(x, y, color, speed, life, size));
 }
 
 export function makeFloater(x, y, text, color, size = 16) {

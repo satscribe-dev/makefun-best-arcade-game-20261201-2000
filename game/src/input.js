@@ -69,8 +69,10 @@ export class Input {
     return { x, y };
   }
 
+  // Pillar 3: Space is the tractor beam now, NOT fire — mouse is fire
+  // only. wasPressed(' ') still works for title/shop (separate path).
   get firing() {
-    return this.down(' ') || this.mouse.down;
+    return this.mouse.down;
   }
 
   get dashing() {
