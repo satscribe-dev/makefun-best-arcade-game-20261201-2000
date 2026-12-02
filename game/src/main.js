@@ -18,11 +18,23 @@ window.addEventListener('error', (e) => {
 
 if (shot) {
   game.shotMode = true;
-  try {
-    setupShot(game, shot);
-  } catch (err) {
-    document.title = `ERR: ${err.message}`;
-  }
+  // Canvas text uses the bundled fonts — wait until they are actually
+  // loaded, otherwise the staged frame renders in fallback sans.
+  const boot = async () => {
+    try {
+      await Promise.all([
+        document.fonts.load('900 76px Orbitron'),
+        document.fonts.load('700 16px Rajdhani'),
+      ]);
+      await document.fonts.ready;
+    } catch { /* fallback fonts still render */ }
+    try {
+      setupShot(game, shot);
+    } catch (err) {
+      document.title = `ERR: ${err.message}`;
+    }
+  };
+  boot();
 } else {
   // Attract mode: a few shards drift behind the title screen.
   for (let i = 0; i < 10; i++) {

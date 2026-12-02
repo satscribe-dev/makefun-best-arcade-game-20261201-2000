@@ -23,6 +23,8 @@ export const COLORS = {
   powerMagnet: '#ffe14d',
   powerSlow: '#8affff',
   powerLife: '#ff6b9d',
+  weaver: '#7dffb0',
+  overdrive: '#ff9d2e',
   text: '#eaf6ff',
   dim: '#8fa8d8',
   danger: '#ff5470',
@@ -74,3 +76,21 @@ export const WAVE_NAMES = [
   'THE LONG NIGHT',
   'HARVEST MOON',
 ];
+
+// Background tint per wave (cycles): the void shifts colour as waves deepen,
+// so late waves never look like a copy of wave 1.
+export const WAVE_TINTS = [
+  { top: '#0a1030', bot: '#05081a', glow: '#1b2a6b' },
+  { top: '#120a30', bot: '#070418', glow: '#4b1160' },
+  { top: '#0a2430', bot: '#04141c', glow: '#0f5b6b' },
+  { top: '#2b0a1e', bot: '#12040c', glow: '#6b1145' },
+  { top: '#0a2b18', bot: '#03140a', glow: '#146b3a' },
+];
+
+// Objective line per wave: what the wave asks of the player.
+export function waveObjective(n) {
+  if (n % 5 === 0) return 'SLAY THE MAW — BOSS WAVE';
+  if (n % 3 === 0) return 'HARVEST RUSH — CHAIN SHARDS FAST';
+  if (n >= 2) return 'CLEAR ALL HOSTILES — WEAVERS ZIGZAG';
+  return 'CLEAR ALL HOSTILES';
+}

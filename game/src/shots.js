@@ -3,10 +3,12 @@
 // steps the simulation forward so particles and positions settle, then the
 // main loop freezes the frame. Nothing here is faked: the same update code
 // runs, only the starting state is scripted.
+// Iter-2: the four shots are four DIFFERENT moments — menu, boss duel,
+// overdrive harvest, game over — not four crops of one fight.
 import { mulberry32 } from './random.js';
 import { VIEW } from './config.js';
 import {
-  makeChaser, makeDrifter, makePowerup, makeShard, makeSpitter,
+  makeChaser, makeDrifter, makeOrb, makePowerup, makeShard, makeSpitter, makeWeaver,
 } from './entities.js';
 import { wavePlan } from './waves.js';
 
@@ -21,6 +23,7 @@ function baseState(game, seed, wave, score, lives, combo) {
   game.start();
   game.wave = wave;
   game.plan = wavePlan(wave);
+  game.objective = game.plan.objective;
   game.waveTotal = game.plan.total;
   game.score = score;
   game.displayScore = score;
@@ -49,7 +52,7 @@ function scatterShards(game, n, yMin = 120, yMax = 520) {
   }
 }
 
-function scatterEnemies(game, nDrift, nChase, nSpit) {
+function scatterEnemies(game, nDrift, nChase, nSpit, nWeave = 0) {
   const rng = game.rng;
   for (let i = 0; i < nDrift; i++) {
     const e = makeDrifter(rng, VIEW.w, game.plan.speedScale);
@@ -69,6 +72,12 @@ function scatterEnemies(game, nDrift, nChase, nSpit) {
     e.y = 110 + rng() * 120;
     game.enemies.push(e);
   }
+  for (let i = 0; i < nWeave; i++) {
+    const e = makeWeaver(rng, VIEW.w, game.plan.speedScale);
+    e.x = 150 + rng() * (VIEW.w - 300);
+    e.y = 90 + rng() * 200;
+    game.enemies.push(e);
+  }
 }
 
 export function setupShot(game, name) {
@@ -76,47 +85,96 @@ export function setupShot(game, name) {
   // fresh object — so the player handle must be taken AFTER baseState, never
   // before (a stale handle silently stages nothing).
   if (name === 'cover') {
-    // Wave 3 mid-fight: the ship firing into a crowd, shards everywhere.
-    baseState(game, 101, 3, 12450, 3, 4);
-    const p = game.player;
-    p.x = 640; p.y = 520;
-    scatterShards(game, 12);
-    scatterEnemies(game, 5, 2, 1);
-    game.input.mouse.x = 760; game.input.mouse.y = 220;
-    game.input.mouse.down = true;
-    settle(game, 40);
+    // TITLE SCREEN: the menu itself — hero ship, big Orbitron title, BEST
+    // score, legend row, with shards + drifters alive behind the overlay.
+    game.rng = mulberry32(101);
+    game.state = 'title';
+    game.time = 2.0;
+    game.best = 41200;
+    game.wave = 1;
+    game.plan = wavePlan(1);
+    game.waveTotal = game.plan.total;
+    game.score = 0;
+    game.displayScore = 0;
+    game.lives = 3;
+    game.enemies = [];
+    game.shards = [];
+    game.bullets = [];
+    game.orbs = [];
+    game.powerups = [];
+    game.floaters = [];
+    game.spawnQueue = [];
+    game.player.x = 640;
+    game.player.y = 590;
+    game.player.angle = -Math.PI / 2;
+    scatterShards(game, 14, 60, 680);
+    scatterEnemies(game, 4, 1, 1, 1);
+    game.render();
+    document.title = 'SHOT-READY';
+    return;
   } else if (name === 'action') {
-    // Wave 5, triple shot live, a spitter raining orbs, combo burning.
+    // WAVE 5 BOSS DUEL, close range: the ship right under the MAW (12/26 HP),
+    // boss bar across the HUD, triple shot + overdrive live, orbs inbound.
     baseState(game, 202, 5, 28900, 2, 7);
     const p = game.player;
-    p.x = 560; p.y = 480;
+    p.x = 640; p.y = 520;
     p.spreadT = 8;
+    p.overdriveT = 6;
+    game.collected = 214;
+    game.kills = 61;
     scatterShards(game, 10, 100, 420);
-    scatterEnemies(game, 6, 3, 2);
-    const maw = makeDrifter(game.rng, VIEW.w, game.plan.speedScale, true);
-    maw.x = 950; maw.y = 200;
-    game.enemies.push(maw);
-    game.input.mouse.x = 980; game.input.mouse.y = 180;
+    scatterEnemies(game, 3, 2, 1, 2);
+    const sp = makeSpitter(game.rng, VIEW.w, game.plan.speedScale);
+    sp.x = 1050; sp.y = 160; sp.hoverY = 160;
+    game.enemies.push(sp);
+    game.orbs.push(makeOrb(1050, 180, 640, 500));
+    game.orbs.push(makeOrb(980, 200, 660, 520));
+    game.input.mouse.x = 640; game.input.mouse.y = 240;
     game.input.mouse.down = true;
     settle(game, 50);
+    // The MAW is staged AFTER the settle: triple shot + overdrive would
+    // otherwise kill it mid-sim and the boss duel would have no boss.
+    const maw = makeDrifter(game.rng, VIEW.w, game.plan.speedScale, true);
+    maw.x = 640; maw.y = 240;
+    maw.hp = 12;
+    game.enemies.push(maw);
+    p.spreadT = 8;
+    p.overdriveT = 6;
+    game.bannerT = 0;
   } else if (name === 'power') {
-    // Wave 4: shield + magnet on, shards streaming into the ship.
-    baseState(game, 303, 4, 18750, 3, 8);
+    // WAVE 6 OVERDRIVE HARVEST, bottom-right corner staging: combo x11,
+    // magnet + shield + overdrive all live, shards streaming into the ship
+    // from the right edge, weavers zigzagging in from the left.
+    baseState(game, 303, 6, 47100, 3, 11);
     const p = game.player;
-    p.x = 640; p.y = 420;
+    p.x = 920; p.y = 560;
     p.shield = 6;
     p.magnetT = 10;
-    scatterShards(game, 16, 140, 380);
-    scatterEnemies(game, 3, 2, 1);
-    game.powerups.push(makePowerup(game.rng, 880, 300, 'life'));
-    game.input.mouse.x = 300; game.input.mouse.y = 260;
+    p.overdriveT = 7;
+    game.collected = 342;
+    game.kills = 98;
+    const rng = game.rng;
+    for (let i = 0; i < 18; i++) {
+      const s = makeShard(rng, VIEW.w, VIEW.h, rng() < 0.25 ? 'ember' : 'star');
+      s.x = 980 + rng() * 260;
+      s.y = 120 + rng() * 420;
+      s.vy = 40 + rng() * 50;
+      game.shards.push(s);
+    }
+    scatterEnemies(game, 2, 1, 1, 4);
+    game.powerups.push(makePowerup(game.rng, 1080, 300, 'life'));
+    game.powerups.push(makePowerup(game.rng, 1120, 200, 'overdrive'));
+    game.input.mouse.x = 300; game.input.mouse.y = 200;
     game.input.mouse.down = true;
     settle(game, 40);
     // Re-assert after the settle: a chaser may have brushed the shield mid-sim.
     p.shield = 6;
     p.magnetT = 10;
+    p.overdriveT = 7;
+    game.bannerT = 0;
   } else if (name === 'over') {
-    // Game over: final score, wave reached, full stat line.
+    // Game over: final score, wave reached, full stat line incl. accuracy +
+    // time survived.
     baseState(game, 404, 7, 41200, 0, 0);
     const p = game.player;
     p.alive = false;
@@ -124,6 +182,9 @@ export function setupShot(game, name) {
     game.collected = 386;
     game.maxCombo = 11;
     game.brave = 27;
+    game.stats.shots = 812;
+    game.stats.hits = 431;
+    game.runTime = 287;
     game.state = 'over';
     game.time = 4;
     settle(game, 10);

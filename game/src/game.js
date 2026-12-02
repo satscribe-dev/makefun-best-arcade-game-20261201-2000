@@ -6,7 +6,7 @@ import {
 } from './config.js';
 import {
   burst, circleHit, clamp, makeBullet, makeChaser, makeDrifter, makeFloater,
-  makeOrb, makePlayer, makePowerup, makeShard, makeSpitter,
+  makeOrb, makePlayer, makePowerup, makeShard, makeSpitter, makeWeaver,
 } from './entities.js';
 import { buildQueue, waveName, wavePlan } from './waves.js';
 import { chance, liveRng, range } from './random.js';
@@ -57,8 +57,10 @@ export class Game {
     this.shardT = 0;
     this.bannerT = 0;
     this.bannerText = '';
+    this.objective = '';
     this.shake = 0;
     this.clearT = 0;
+    this.runTime = 0;
     this.slowmo = 1;
     this.stats = { shots: 0, hits: 0 };
   }
@@ -80,6 +82,7 @@ export class Game {
     this.spawnT = 0.4;
     this.shardT = 0.2;
     this.bannerText = plan.name;
+    this.objective = plan.objective;
     this.bannerT = 2.4;
     this.clearT = 0;
   }
@@ -124,6 +127,7 @@ export class Game {
       this.updateAmbient(dt);
       return;
     }
+    this.runTime += rawDt;
 
     this.updatePlayer(dt, rawDt);
     this.updateSpawning(dt);
@@ -160,7 +164,7 @@ export class Game {
     if (!p.alive) return;
 
     // Timers tick on real time.
-    for (const k of ['fireCd', 'dashCd', 'invuln', 'shield', 'spreadT', 'magnetT', 'slowT']) {
+    for (const k of ['fireCd', 'dashCd', 'invuln', 'shield', 'spreadT', 'magnetT', 'slowT', 'overdriveT']) {
       if (p[k] > 0) p[k] -= rawDt;
     }
     if (p.dashTime > 0) p.dashTime -= rawDt;
@@ -207,13 +211,15 @@ export class Game {
     if (p.trail.length > 14) p.trail.shift();
 
     // Fire toward the mouse; triple shot while the power-up lasts.
+    // OVERDRIVE: ~2x fire rate and faster rounds.
     if (input.firing && p.fireCd <= 0) {
-      p.fireCd = PLAYER.fireRate;
+      p.fireCd = p.overdriveT > 0 ? PLAYER.fireRate * 0.55 : PLAYER.fireRate;
+      const bSpeed = p.overdriveT > 0 ? PLAYER.bulletSpeed * 1.35 : PLAYER.bulletSpeed;
       const spread = p.spreadT > 0 ? [-0.16, 0, 0.16] : [0];
       for (const off of spread) {
         const bx = p.x + Math.cos(p.angle) * (p.r + 8);
         const by = p.y + Math.sin(p.angle) * (p.r + 8);
-        this.bullets.push(makeBullet(bx, by, p.angle + off));
+        this.bullets.push(makeBullet(bx, by, p.angle + off, bSpeed));
       }
       this.stats.shots += spread.length;
       this.sfx.shoot();
@@ -231,6 +237,7 @@ export class Game {
         if (type === 'drifter') this.enemies.push(makeDrifter(this.rng, VIEW.w, plan.speedScale));
         else if (type === 'chaser') this.enemies.push(makeChaser(this.rng, VIEW.w, plan.speedScale));
         else if (type === 'spitter') this.enemies.push(makeSpitter(this.rng, VIEW.w, plan.speedScale));
+        else if (type === 'weaver') this.enemies.push(makeWeaver(this.rng, VIEW.w, plan.speedScale));
         else if (type === 'maw') this.enemies.push(makeDrifter(this.rng, VIEW.w, plan.speedScale, true));
       }
     }
@@ -273,7 +280,7 @@ export class Game {
     if (idx >= 0) this.enemies.splice(idx, 1);
     this.kills += 1;
     this.addScore(e.score, e.x, e.y, `+${e.score}`);
-    const col = e.type === 'maw' ? COLORS.maw : e.type === 'chaser' ? COLORS.chaser : e.type === 'spitter' ? COLORS.spitter : COLORS.drifter;
+    const col = e.type === 'maw' ? COLORS.maw : e.type === 'chaser' ? COLORS.chaser : e.type === 'spitter' ? COLORS.spitter : e.type === 'weaver' ? COLORS.weaver : COLORS.drifter;
     burst(this.particles, e.x, e.y, col, e.type === 'maw' ? 42 : 18, 300, 0.7, 4);
     this.shake = Math.min(14, this.shake + (e.type === 'maw' ? 12 : 4));
     this.sfx.explosion();
@@ -317,6 +324,13 @@ export class Game {
         e.x += e.vx * dt;
         e.y += e.vy * dt;
         e.vx += Math.sin(this.time * 0.8 + e.seed * 20) * 6 * dt;
+      } else if (e.type === 'weaver') {
+        // Zigzag hunter: fast sine sweep while diving at the player.
+        e.x += e.vx * dt + Math.sin(this.time * 6 + e.seed * 30) * 150 * dt;
+        e.y += e.vy * dt;
+        const dx = p.x - e.x;
+        e.vx += Math.sign(dx) * 40 * dt;
+        e.vx = Math.max(-140, Math.min(140, e.vx));
       } else if (e.type === 'chaser') {
         const dx = p.x - e.x;
         const dy = p.y - e.y;
@@ -433,6 +447,7 @@ export class Game {
     else if (u.sub === 'shield') p.shield = 8;
     else if (u.sub === 'magnet') p.magnetT = 12;
     else if (u.sub === 'slow') p.slowT = 6;
+    else if (u.sub === 'overdrive') p.overdriveT = 8;
     else if (u.sub === 'life') {
       this.lives = Math.min(MAX_LIVES, this.lives + 1);
       this.addScore(250, p.x, p.y - 30, '+1 LIFE');

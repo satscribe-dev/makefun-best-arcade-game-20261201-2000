@@ -1,34 +1,43 @@
 // VOID HARVEST — everything the eye sees. One job: draw the game.
-// Canvas 2D, no images, no fonts from the network (system bold fonts only).
+// Canvas 2D, no images. Fonts are bundled in game/fonts/ (Orbitron display +
+// Rajdhani HUD) — zero network requests at runtime.
 // HUD rule, always: score across the top, wave top-left, lives top-right.
-import { COLORS, MAX_LIVES, VIEW } from './config.js';
+import { COLORS, MAX_LIVES, VIEW, WAVE_TINTS } from './config.js';
 import { POWERUP_COLOR } from './entities.js';
 
 const TAU = Math.PI * 2;
+// Display face for titles/scores, HUD face for labels. Fallbacks only matter
+// if the bundled woff2 somehow fails to load.
+const FD = (s) => `900 ${s}px Orbitron, 'Rajdhani', sans-serif`;
+const FH = (s) => `700 ${s}px Rajdhani, 'Orbitron', sans-serif`;
+const FB = (s) => `700 ${s}px Rajdhani, sans-serif`;
 
 export class Renderer {
   constructor(ctx) {
     this.ctx = ctx;
-    // Fixed starfield, built once so the background never flickers between runs.
+    // Parallax starfield: 3 layers, built once so the background never
+    // flickers between runs. Layer 3 drifts fastest against the ship.
     this.stars = [];
     let seed = 1337;
     const rnd = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 220; i++) {
       this.stars.push({
         x: rnd() * VIEW.w,
         y: rnd() * VIEW.h,
-        r: 0.6 + rnd() * 1.7,
+        r: 0.6 + rnd() * 1.9,
         tw: rnd() * TAU,
-        layer: rnd() < 0.5 ? 1 : 2,
+        layer: 1 + Math.floor(rnd() * 3),
       });
     }
     this.nebulae = [
-      { x: 220, y: 150, r: 260, c: COLORS.nebulaA },
-      { x: 1080, y: 540, r: 300, c: COLORS.nebulaB },
-      { x: 900, y: 110, r: 180, c: COLORS.nebulaA },
+      { x: 220, y: 150, r: 300, c: COLORS.nebulaA },
+      { x: 1080, y: 540, r: 340, c: COLORS.nebulaB },
+      { x: 900, y: 110, r: 200, c: COLORS.nebulaA },
+      { x: 480, y: 620, r: 240, c: '#0f5b6b' },
+      { x: 1180, y: 120, r: 180, c: '#6b1145' },
     ];
   }
 
@@ -38,7 +47,7 @@ export class Renderer {
     if (game.shake > 0.2) {
       ctx.translate((Math.random() - 0.5) * game.shake, (Math.random() - 0.5) * game.shake);
     }
-    this.drawBackground(ctx, time);
+    this.drawBackground(ctx, game, time);
     this.drawShards(ctx, game);
     this.drawPowerups(ctx, game, time);
     this.drawEnemies(ctx, game);
@@ -55,20 +64,27 @@ export class Renderer {
   }
 
   // --- backdrop -----------------------------------------------------------
-  drawBackground(ctx, time) {
+  drawBackground(ctx, game, time) {
+    const tint = WAVE_TINTS[(game.wave - 1 + WAVE_TINTS.length) % WAVE_TINTS.length] || WAVE_TINTS[0];
     const g = ctx.createLinearGradient(0, 0, 0, VIEW.h);
-    g.addColorStop(0, COLORS.bg1);
-    g.addColorStop(1, COLORS.bg0);
+    g.addColorStop(0, tint.top);
+    g.addColorStop(1, tint.bot);
     ctx.fillStyle = g;
     ctx.fillRect(-20, -20, VIEW.w + 40, VIEW.h + 40);
 
     for (const n of this.nebulae) {
       const rg = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r);
-      rg.addColorStop(0, n.c + '55');
+      rg.addColorStop(0, n.c + '4d');
       rg.addColorStop(1, n.c + '00');
       ctx.fillStyle = rg;
       ctx.fillRect(n.x - n.r, n.y - n.r, n.r * 2, n.r * 2);
     }
+    // Wave glow wash: a soft tint light so the void is never flat black.
+    const wg = ctx.createRadialGradient(VIEW.w / 2, VIEW.h / 2, 80, VIEW.w / 2, VIEW.h / 2, 760);
+    wg.addColorStop(0, tint.glow + '26');
+    wg.addColorStop(1, tint.glow + '00');
+    ctx.fillStyle = wg;
+    ctx.fillRect(0, 0, VIEW.w, VIEW.h);
 
     ctx.strokeStyle = COLORS.grid;
     ctx.lineWidth = 1;
@@ -83,12 +99,20 @@ export class Renderer {
     }
     ctx.stroke();
 
+    // Parallax: stars slide against the ship's position, deeper = slower.
+    const px = game.player ? game.player.x - VIEW.w / 2 : 0;
+    const py = game.player ? game.player.y - VIEW.h / 2 : 0;
     for (const s of this.stars) {
+      const par = s.layer * 0.03;
+      let sx = (s.x - px * par) % VIEW.w;
+      let sy = (s.y - py * par) % VIEW.h;
+      if (sx < 0) sx += VIEW.w;
+      if (sy < 0) sy += VIEW.h;
       const a = 0.35 + 0.45 * Math.abs(Math.sin(time * 0.7 + s.tw));
-      ctx.globalAlpha = a * (s.layer === 1 ? 0.7 : 1);
-      ctx.fillStyle = '#cfe8ff';
+      ctx.globalAlpha = a * (0.55 + s.layer * 0.18);
+      ctx.fillStyle = s.layer === 3 ? '#ffffff' : '#cfe8ff';
       ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r, 0, TAU);
+      ctx.arc(sx, sy, s.r, 0, TAU);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -137,13 +161,13 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#081022';
-      ctx.font = 'bold 15px system-ui, sans-serif';
+      ctx.font = FH(15);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const glyph = { spread: 'S', shield: 'H', magnet: 'M', slow: 'T', life: '+' }[p.sub];
+      const glyph = { spread: 'S', shield: 'H', magnet: 'M', slow: 'T', life: '+', overdrive: 'O' }[p.sub];
       ctx.fillText(glyph, 0, 1);
       ctx.restore();
-      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.font = FH(12);
       ctx.textAlign = 'center';
       ctx.fillStyle = p.color;
       ctx.fillText(p.label, p.x, p.y + 30);
@@ -186,6 +210,25 @@ export class Renderer {
           ctx.arc(e.r * 0.3, -e.r * 0.2, 5, 0, TAU);
           ctx.fill();
         }
+      } else if (e.type === 'weaver') {
+        // Slim zigzag dart with a green afterglow trail.
+        const a = Math.atan2(e.vy, e.vx);
+        ctx.rotate(a);
+        ctx.fillStyle = e.flash > 0 ? '#ffffff' : COLORS.weaver;
+        ctx.shadowColor = COLORS.weaver;
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.moveTo(e.r + 8, 0);
+        ctx.lineTo(-e.r * 0.6, e.r * 0.55);
+        ctx.lineTo(-e.r * 0.1, 0);
+        ctx.lineTo(-e.r * 0.6, -e.r * 0.55);
+        ctx.closePath();
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#062b16';
+        ctx.beginPath();
+        ctx.arc(e.r * 0.2, 0, 4, 0, TAU);
+        ctx.fill();
       } else if (e.type === 'chaser') {
         const a = Math.atan2(game.player.y - e.y, game.player.x - e.x);
         ctx.rotate(a);
@@ -256,8 +299,9 @@ export class Renderer {
   }
 
   drawBullets(ctx, game) {
-    ctx.fillStyle = COLORS.bullet;
-    ctx.shadowColor = COLORS.bullet;
+    const over = game.player && game.player.overdriveT > 0;
+    ctx.fillStyle = over ? COLORS.overdrive : COLORS.bullet;
+    ctx.shadowColor = over ? COLORS.overdrive : COLORS.bullet;
     ctx.shadowBlur = 10;
     for (const b of game.bullets) {
       ctx.save();
@@ -269,6 +313,76 @@ export class Renderer {
       ctx.restore();
     }
     ctx.shadowBlur = 0;
+  }
+
+  // The MOTE — a real ship, not a triangle: swept wings, fuselage spine,
+  // glass canopy, twin engine pods with live flames, wingtip lights.
+  drawShipIcon(ctx, x, y, scale, angle, time, speed = 0) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.scale(scale, scale);
+    // Twin engine flames
+    const flame = 10 + Math.sin(time * 40) * 4 + speed * 0.02;
+    ctx.fillStyle = '#ffb13d';
+    ctx.shadowColor = '#ff7a3d';
+    ctx.shadowBlur = 12;
+    for (const oy of [-7, 7]) {
+      ctx.beginPath();
+      ctx.moveTo(-13, oy - 3);
+      ctx.lineTo(-13 - flame, oy);
+      ctx.lineTo(-13, oy + 3);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Swept wings
+    ctx.fillStyle = '#0e7d99';
+    ctx.shadowColor = COLORS.ship;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(2, 0);
+    ctx.lineTo(-14, 17);
+    ctx.lineTo(-9, 4);
+    ctx.lineTo(-14, -17);
+    ctx.closePath();
+    ctx.fill();
+    // Fuselage
+    const fg = ctx.createLinearGradient(0, -6, 0, 6);
+    fg.addColorStop(0, '#8ff8ff');
+    fg.addColorStop(0.5, COLORS.ship);
+    fg.addColorStop(1, '#0e7d99');
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.moveTo(20, 0);
+    ctx.lineTo(4, 5.5);
+    ctx.lineTo(-14, 4);
+    ctx.lineTo(-14, -4);
+    ctx.lineTo(4, -5.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // Spine stripe
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(-6, -1.2, 20, 2.4);
+    // Glass canopy
+    ctx.fillStyle = '#e8feff';
+    ctx.beginPath();
+    ctx.ellipse(8, 0, 5.5, 3.2, 0, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = '#1b4a66';
+    ctx.beginPath();
+    ctx.ellipse(9, 0, 3.2, 1.8, 0, 0, TAU);
+    ctx.fill();
+    // Wingtip lights
+    ctx.fillStyle = '#ff5d73';
+    ctx.beginPath();
+    ctx.arc(-13, 16, 1.8, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = '#7dff5e';
+    ctx.beginPath();
+    ctx.arc(-13, -16, 1.8, 0, TAU);
+    ctx.fill();
+    ctx.restore();
   }
 
   drawPlayer(ctx, game, time) {
@@ -284,38 +398,17 @@ export class Renderer {
     }
     ctx.globalAlpha = 1;
     ctx.save();
-    ctx.translate(p.x, p.y);
-    // Blink while invulnerable after a hit
     if (p.invuln > 0 && Math.floor(time * 14) % 2 === 0) ctx.globalAlpha = 0.35;
-    ctx.rotate(p.angle);
-    // Flame
-    const flame = 10 + Math.sin(time * 40) * 4 + Math.hypot(p.vx, p.vy) * 0.02;
-    ctx.fillStyle = '#ffb13d';
-    ctx.shadowColor = '#ff7a3d';
-    ctx.shadowBlur = 12;
-    ctx.beginPath();
-    ctx.moveTo(-p.r * 0.7, 6);
-    ctx.lineTo(-p.r * 0.7 - flame, 0);
-    ctx.lineTo(-p.r * 0.7, -6);
-    ctx.closePath();
-    ctx.fill();
-    // Hull
-    ctx.fillStyle = COLORS.ship;
-    ctx.shadowColor = COLORS.ship;
-    ctx.shadowBlur = 16;
-    ctx.beginPath();
-    ctx.moveTo(p.r + 6, 0);
-    ctx.lineTo(-p.r * 0.8, p.r * 0.8);
-    ctx.lineTo(-p.r * 0.35, 0);
-    ctx.lineTo(-p.r * 0.8, -p.r * 0.8);
-    ctx.closePath();
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = COLORS.shipCore;
-    ctx.beginPath();
-    ctx.arc(p.r * 0.15, 0, 4.5, 0, TAU);
-    ctx.fill();
+    this.drawShipIcon(ctx, p.x, p.y, 1, p.angle, time, Math.hypot(p.vx, p.vy));
     ctx.restore();
+    // Overdrive aura
+    if (p.overdriveT > 0) {
+      ctx.strokeStyle = `rgba(255,157,46,${0.5 + 0.3 * Math.sin(time * 8)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 9, 0, TAU);
+      ctx.stroke();
+    }
     // Shield ring
     if (p.shield > 0) {
       ctx.strokeStyle = `rgba(77,166,255,${0.5 + 0.3 * Math.sin(time * 6)})`;
@@ -351,7 +444,7 @@ export class Renderer {
     ctx.textAlign = 'center';
     for (const f of game.floaters) {
       ctx.globalAlpha = Math.min(1, f.life * 1.4);
-      ctx.font = `bold ${f.size}px system-ui, sans-serif`;
+      ctx.font = FD(f.size);
       ctx.fillStyle = f.color;
       ctx.fillText(f.text, f.x, f.y);
     }
@@ -365,75 +458,113 @@ export class Renderer {
     ctx.fillStyle = 'rgba(5,8,26,0.55)';
     ctx.fillRect(0, 0, VIEW.w, 64);
 
-    // WAVE — top-left
+    // WAVE — top-left: number + name + objective
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = COLORS.dim;
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillText('WAVE', 22, 26);
+    ctx.font = FH(12);
+    ctx.fillText('WAVE', 22, 22);
     ctx.fillStyle = COLORS.text;
-    ctx.font = 'bold 30px system-ui, sans-serif';
-    ctx.fillText(String(game.wave).padStart(2, '0'), 22, 56);
+    ctx.font = FD(28);
+    ctx.fillText(String(game.wave).padStart(2, '0'), 22, 50);
+    ctx.fillStyle = COLORS.gold;
+    ctx.font = FH(14);
+    ctx.fillText(game.plan ? game.plan.name : '', 78, 38);
+    ctx.fillStyle = COLORS.dim;
+    ctx.font = FH(12);
+    ctx.fillText(game.objective || '', 78, 56);
     // Wave progress: enemies left to clear
     const left = game.enemies.length + game.spawnQueue.length;
     const total = Math.max(1, game.waveTotal);
     ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.fillRect(78, 40, 120, 8);
+    ctx.fillRect(22, 60, 150, 4);
     ctx.fillStyle = COLORS.ship;
-    ctx.fillRect(78, 40, 120 * (1 - left / total), 8);
-    ctx.fillStyle = COLORS.dim;
-    ctx.font = 'bold 11px system-ui, sans-serif';
-    ctx.fillText(left > 0 ? `${left} HOSTILE${left === 1 ? '' : 'S'} LEFT` : 'WAVE CLEAR', 78, 62);
+    ctx.fillRect(22, 60, 150 * (1 - left / total), 4);
 
     // SCORE — top-center
     ctx.textAlign = 'center';
     ctx.fillStyle = COLORS.dim;
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillText('S C O R E', VIEW.w / 2, 24);
+    ctx.font = FH(12);
+    ctx.fillText('S C O R E', VIEW.w / 2, 22);
     ctx.fillStyle = COLORS.gold;
-    ctx.font = 'bold 34px system-ui, sans-serif';
-    ctx.fillText(String(Math.floor(game.displayScore)).padStart(6, '0'), VIEW.w / 2, 56);
-    // Combo under the score
+    ctx.font = FD(32);
+    ctx.fillText(String(Math.floor(game.displayScore)).padStart(6, '0'), VIEW.w / 2, 54);
+    // Combo badge — a pill, not a bare line
     if (game.combo > 1) {
-      const cw = 150;
-      ctx.fillStyle = 'rgba(255,255,255,0.18)';
-      ctx.fillRect(VIEW.w / 2 - cw / 2, 66, cw, 5);
-      ctx.fillStyle = game.combo >= 5 ? COLORS.ember : COLORS.shard;
-      ctx.fillRect(VIEW.w / 2 - cw / 2, 66, cw * (game.comboT / 2.5), 5);
-      ctx.fillStyle = game.combo >= 5 ? COLORS.ember : COLORS.shard;
-      ctx.font = 'bold 15px system-ui, sans-serif';
-      ctx.fillText(`COMBO x${game.combo}`, VIEW.w / 2, 88);
+      const label = `COMBO x${game.combo}`;
+      ctx.font = FD(15);
+      const w = ctx.measureText(label).width + 26;
+      const cx = VIEW.w / 2 - w / 2;
+      ctx.fillStyle = game.combo >= 5 ? 'rgba(255,122,61,0.9)' : 'rgba(255,196,77,0.9)';
+      ctx.beginPath();
+      ctx.roundRect(cx, 64, w, 24, 12);
+      ctx.fill();
+      ctx.fillStyle = '#081022';
+      ctx.fillText(label, VIEW.w / 2, 81);
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillRect(cx + 6, 92, (w - 12) * (game.comboT / 2.5), 3);
     }
 
-    // LIVES — top-right, ship icons
+    // LIVES — top-right, mini ship icons + BEST score
     ctx.textAlign = 'right';
     ctx.fillStyle = COLORS.dim;
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillText('LIVES', VIEW.w - 22, 26);
+    ctx.font = FH(12);
+    ctx.fillText('LIVES', VIEW.w - 22, 22);
     for (let i = 0; i < MAX_LIVES; i++) {
       const x = VIEW.w - 34 - i * 30;
-      const y = 46;
+      const y = 42;
       ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(-Math.PI / 2);
       ctx.globalAlpha = i < game.lives ? 1 : 0.18;
-      ctx.fillStyle = COLORS.ship;
-      ctx.beginPath();
-      ctx.moveTo(12, 0);
-      ctx.lineTo(-9, 8);
-      ctx.lineTo(-4, 0);
-      ctx.lineTo(-9, -8);
-      ctx.closePath();
-      ctx.fill();
+      this.drawShipIcon(ctx, x, y, 0.55, -Math.PI / 2, time, 0);
       ctx.restore();
     }
     ctx.globalAlpha = 1;
+    ctx.fillStyle = COLORS.dim;
+    ctx.font = FH(12);
+    ctx.fillText(`BEST  ${Math.max(game.best, Math.floor(game.score)).toLocaleString('en-US')}`, VIEW.w - 22, 60);
+
+    // Counters row — shard + kill chips under the top bar
+    ctx.textAlign = 'left';
+    ctx.font = FH(14);
+    const shardChip = `◆  ${game.collected} SHARDS`;
+    const killChip = `✕  ${game.kills} KILLS`;
+    ctx.fillStyle = 'rgba(255,196,77,0.16)';
+    ctx.beginPath();
+    ctx.roundRect(22, 76, 150, 26, 8);
+    ctx.fill();
+    ctx.fillStyle = COLORS.shard;
+    ctx.fillText(shardChip, 34, 94);
+    ctx.fillStyle = 'rgba(255,79,216,0.16)';
+    ctx.beginPath();
+    ctx.roundRect(182, 76, 130, 26, 8);
+    ctx.fill();
+    ctx.fillStyle = COLORS.chaser;
+    ctx.fillText(killChip, 194, 94);
+
+    // MAW boss bar — full-width, unmissable, when a boss is alive
+    const maw = game.enemies.find((e) => e.type === 'maw');
+    if (maw) {
+      const bw = 520;
+      const bx = VIEW.w / 2 - bw / 2;
+      const by = 112;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = COLORS.maw;
+      ctx.font = FD(14);
+      ctx.fillText('⚠  THE MAW — VOID TYRANT  ⚠', VIEW.w / 2, by + 13);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(bx, by + 20, bw, 10);
+      ctx.fillStyle = COLORS.maw;
+      ctx.fillRect(bx, by + 20, bw * (maw.hp / maw.maxHp), 10);
+      ctx.fillStyle = COLORS.text;
+      ctx.font = FH(12);
+      ctx.fillText(`${maw.hp} / ${maw.maxHp} HP`, VIEW.w / 2, by + 44);
+    }
 
     // Dash cooldown — bottom-left
     const dashReady = p.dashCd <= 0;
     ctx.textAlign = 'left';
     ctx.fillStyle = COLORS.dim;
-    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.font = FH(12);
     ctx.fillText('DASH  [SHIFT]', 22, VIEW.h - 34);
     ctx.fillStyle = 'rgba(255,255,255,0.18)';
     ctx.fillRect(22, VIEW.h - 28, 120, 7);
@@ -441,19 +572,20 @@ export class Renderer {
     ctx.fillRect(22, VIEW.h - 28, 120 * (dashReady ? 1 : 1 - p.dashCd / 1.5), 7);
     if (dashReady) {
       ctx.fillStyle = COLORS.powerSpread;
-      ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.font = FH(12);
       ctx.fillText('READY', 150, VIEW.h - 21);
     }
 
     // Active power-ups — bottom-right
     let py = VIEW.h - 24;
     ctx.textAlign = 'right';
-    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.font = FH(13);
     const act = [];
     if (p.spreadT > 0) act.push(['TRIPLE SHOT', p.spreadT, COLORS.powerSpread]);
     if (p.shield > 0) act.push(['SHIELD', p.shield, COLORS.powerShield]);
     if (p.magnetT > 0) act.push(['MAGNET', p.magnetT, COLORS.powerMagnet]);
     if (p.slowT > 0) act.push(['SLOW TIME', p.slowT, COLORS.powerSlow]);
+    if (p.overdriveT > 0) act.push(['OVERDRIVE', p.overdriveT, COLORS.overdrive]);
     for (const [label, t, col] of act) {
       ctx.fillStyle = col;
       ctx.fillText(`${label}  ${t.toFixed(0)}s`, VIEW.w - 22, py);
@@ -466,11 +598,17 @@ export class Renderer {
       ctx.globalAlpha = a;
       ctx.textAlign = 'center';
       ctx.fillStyle = COLORS.text;
-      ctx.font = 'bold 44px system-ui, sans-serif';
-      ctx.fillText(`WAVE ${game.wave}`, VIEW.w / 2, 190);
+      ctx.font = FD(44);
+      ctx.shadowColor = COLORS.ship;
+      ctx.shadowBlur = 24;
+      ctx.fillText(`WAVE ${game.wave}`, VIEW.w / 2, 210);
+      ctx.shadowBlur = 0;
       ctx.fillStyle = COLORS.gold;
-      ctx.font = 'bold 20px system-ui, sans-serif';
-      ctx.fillText(game.bannerText, VIEW.w / 2, 224);
+      ctx.font = FD(20);
+      ctx.fillText(game.bannerText, VIEW.w / 2, 246);
+      ctx.fillStyle = COLORS.dim;
+      ctx.font = FH(15);
+      ctx.fillText(game.objective || '', VIEW.w / 2, 272);
       ctx.globalAlpha = 1;
     }
 
@@ -484,58 +622,61 @@ export class Renderer {
 
   // --- screens ------------------------------------------------------------
   drawTitle(ctx, game, time) {
-    ctx.fillStyle = 'rgba(5,8,26,0.72)';
+    ctx.fillStyle = 'rgba(5,8,26,0.62)';
     ctx.fillRect(0, 0, VIEW.w, VIEW.h);
     ctx.textAlign = 'center';
     const bob = Math.sin(time * 1.6) * 8;
+    // Hero ship above the title — the MOTE, large.
+    this.drawShipIcon(ctx, VIEW.w / 2, 118 + bob, 2.6, -Math.PI / 2, time, 200);
     ctx.fillStyle = COLORS.ship;
-    ctx.font = 'bold 76px system-ui, sans-serif';
+    ctx.font = FD(76);
     ctx.shadowColor = COLORS.ship;
     ctx.shadowBlur = 30;
-    ctx.fillText('VOID HARVEST', VIEW.w / 2, 210 + bob);
+    ctx.fillText('VOID HARVEST', VIEW.w / 2, 252 + bob);
     ctx.shadowBlur = 0;
     ctx.fillStyle = COLORS.gold;
-    ctx.font = 'bold 22px system-ui, sans-serif';
-    ctx.fillText('HARVEST THE STARS. DODGE THE VOID.', VIEW.w / 2, 252 + bob);
+    ctx.font = FD(20);
+    ctx.fillText('HARVEST THE STARS. DODGE THE VOID.', VIEW.w / 2, 292 + bob);
 
     // Mini legend row
     const items = [
       ['◆', COLORS.shard, 'SHARDS +50'],
       ['◆', COLORS.ember, 'EMBERS +150'],
       ['⬢', COLORS.spitter, 'SPITTERS SHOOT'],
-      ['✚', COLORS.powerSpread, 'POWER-UPS DROP'],
+      ['✦', COLORS.weaver, 'WEAVERS ZIGZAG'],
+      ['O', COLORS.overdrive, 'OVERDRIVE x2 FIRE'],
     ];
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    let x = VIEW.w / 2 - 330;
+    ctx.font = FH(16);
+    let x = VIEW.w / 2 - 420;
     for (const [glyph, col, label] of items) {
       ctx.fillStyle = col;
-      ctx.fillText(glyph, x, 310);
+      ctx.fillText(glyph, x, 348);
       ctx.fillStyle = COLORS.text;
       ctx.textAlign = 'left';
-      ctx.fillText(label, x + 22, 310);
+      ctx.fillText(label, x + 22, 348);
       ctx.textAlign = 'center';
       x += 175;
     }
 
     ctx.fillStyle = COLORS.text;
-    ctx.font = 'bold 20px system-ui, sans-serif';
-    ctx.fillText('MOVE  WASD / ARROWS      AIM  MOUSE      FIRE  HOLD SPACE / CLICK', VIEW.w / 2, 380);
-    ctx.fillText('DASH  SHIFT / RIGHT-CLICK      PAUSE  P      MUTE  M', VIEW.w / 2, 412);
+    ctx.font = FH(19);
+    ctx.fillText('MOVE  WASD / ARROWS      AIM  MOUSE      FIRE  HOLD SPACE / CLICK', VIEW.w / 2, 412);
+    ctx.fillText('DASH  SHIFT / RIGHT-CLICK      PAUSE  P      MUTE  M', VIEW.w / 2, 442);
     ctx.fillStyle = COLORS.dim;
-    ctx.font = '16px system-ui, sans-serif';
-    ctx.fillText('Chain shards fast to build your combo — grab shards near enemies for a BRAVE bonus.', VIEW.w / 2, 452);
-    ctx.fillText('Dash through danger. A wave is clear when every hostile is gone.', VIEW.w / 2, 476);
+    ctx.font = FB(15);
+    ctx.fillText('Chain shards fast to build your combo — grab shards near enemies for a BRAVE bonus.', VIEW.w / 2, 482);
+    ctx.fillText('Dash through danger. A wave is clear when every hostile is gone.', VIEW.w / 2, 506);
 
     const blink = Math.floor(time * 2) % 2 === 0;
     if (blink) {
       ctx.fillStyle = COLORS.gold;
-      ctx.font = 'bold 26px system-ui, sans-serif';
-      ctx.fillText('— PRESS ENTER TO LAUNCH —', VIEW.w / 2, 540);
+      ctx.font = FD(24);
+      ctx.fillText('— PRESS ENTER TO LAUNCH —', VIEW.w / 2, 556);
     }
     if (game.best > 0) {
-      ctx.fillStyle = COLORS.dim;
-      ctx.font = 'bold 16px system-ui, sans-serif';
-      ctx.fillText(`BEST  ${game.best.toLocaleString('en-US')}`, VIEW.w / 2, 580);
+      ctx.fillStyle = COLORS.gold;
+      ctx.font = FD(17);
+      ctx.fillText(`★  BEST  ${game.best.toLocaleString('en-US')}  ★`, VIEW.w / 2, 596);
     }
   }
 
@@ -544,35 +685,40 @@ export class Renderer {
     ctx.fillRect(0, 0, VIEW.w, VIEW.h);
     ctx.textAlign = 'center';
     ctx.fillStyle = COLORS.danger;
-    ctx.font = 'bold 72px system-ui, sans-serif';
+    ctx.font = FD(72);
     ctx.shadowColor = COLORS.danger;
     ctx.shadowBlur = 28;
     ctx.fillText('GAME OVER', VIEW.w / 2, 190);
     ctx.shadowBlur = 0;
 
     ctx.fillStyle = COLORS.dim;
-    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.font = FH(15);
     ctx.fillText('FINAL SCORE', VIEW.w / 2, 246);
     ctx.fillStyle = COLORS.gold;
-    ctx.font = 'bold 64px system-ui, sans-serif';
+    ctx.font = FD(64);
     ctx.fillText(Math.floor(game.score).toLocaleString('en-US'), VIEW.w / 2, 316);
 
     if (game.score >= game.best && game.score > 0) {
       ctx.fillStyle = COLORS.powerSpread;
-      ctx.font = 'bold 20px system-ui, sans-serif';
+      ctx.font = FD(20);
       ctx.fillText('★ NEW BEST ★', VIEW.w / 2, 352);
     }
 
-    // Stats grid
+    // Stats grid — now with accuracy + run time.
+    const acc = game.stats.shots > 0 ? Math.round((game.stats.hits / game.stats.shots) * 100) : 0;
+    const mm = Math.floor((game.runTime || 0) / 60);
+    const ss = Math.floor((game.runTime || 0) % 60).toString().padStart(2, '0');
     const stats = [
       ['WAVE REACHED', String(game.wave)],
       ['SHARDS HARVESTED', String(game.collected)],
       ['ENEMIES DOWN', String(game.kills)],
       ['BEST COMBO', `x${game.maxCombo}`],
       ['BRAVE BONUSES', String(game.brave)],
+      ['ACCURACY', `${acc}%`],
+      ['TIME SURVIVED', `${mm}:${ss}`],
     ];
-    ctx.font = 'bold 17px system-ui, sans-serif';
-    let y = 410;
+    ctx.font = FH(17);
+    let y = 404;
     for (const [label, val] of stats) {
       ctx.fillStyle = COLORS.dim;
       ctx.textAlign = 'right';
@@ -587,8 +733,8 @@ export class Renderer {
     if (blink) {
       ctx.fillStyle = COLORS.gold;
       ctx.textAlign = 'center';
-      ctx.font = 'bold 24px system-ui, sans-serif';
-      ctx.fillText('— PRESS R FOR INSTANT RESTART —', VIEW.w / 2, 600);
+      ctx.font = FD(22);
+      ctx.fillText('— PRESS R FOR INSTANT RESTART —', VIEW.w / 2, 640);
     }
     void time;
   }
@@ -598,10 +744,10 @@ export class Renderer {
     ctx.fillRect(0, 0, VIEW.w, VIEW.h);
     ctx.textAlign = 'center';
     ctx.fillStyle = COLORS.text;
-    ctx.font = 'bold 48px system-ui, sans-serif';
+    ctx.font = FD(48);
     ctx.fillText('PAUSED', VIEW.w / 2, VIEW.h / 2);
     ctx.fillStyle = COLORS.dim;
-    ctx.font = 'bold 18px system-ui, sans-serif';
+    ctx.font = FH(18);
     ctx.fillText('Press P to resume', VIEW.w / 2, VIEW.h / 2 + 40);
   }
 }

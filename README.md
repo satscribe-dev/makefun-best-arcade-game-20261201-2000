@@ -26,7 +26,8 @@ Open `game/index.html` in a desktop browser — no build step, no network, every
 - **Chain them.** Collecting quickly builds a combo multiplier up to ×8.
 - **Risk pays.** A shard grabbed within arm's reach of a live enemy scores a **BRAVE** bonus (+100).
 - **Waves escalate.** Drifters split when shot, chasers hunt you, spitters shoot back, and every 5th wave brings a big MAW.
-- **Power-ups drop from kills:** Triple Shot, Shield, Magnet, Slow Time, and a rare +1 Life.
+- **Power-ups drop from kills:** Triple Shot, Shield, Magnet, Slow Time, OVERDRIVE (2x fire rate, orange rounds), and a rare +1 Life.
+- **Six hostiles:** drifters that split when shot, chasers that hunt, spitters that shoot back, weavers that zigzag-dive at you, and the MAW boss (26 HP) every 5th wave.
 - **Three lives.** A hit costs one life and resets your combo; a shield absorbs one hit instead.
 
 ## Structure
@@ -46,4 +47,4 @@ Open `game/index.html` in a desktop browser — no build step, no network, every
 
 ## Screenshots
 
-`1-cover.jpg` is the cover: wave 3 mid-fight with score, lives, and wave on the HUD. `2-action.jpg` is wave 5 with triple shot and the MAW. `3-power.jpg` shows shield + magnet harvesting. `4-over.jpg` is the game-over screen with the final score and run stats. All four are real renders of this game's own code, staged deterministically with `?shot=` and captured in headless Chrome.
+`1-cover.jpg` is the title screen: hero MOTE ship, Orbitron title, BEST score, legend. `2-action.jpg` is a wave 5 boss duel at close range — the MAW at 12/26 HP with its full-width boss bar, triple shot + OVERDRIVE live, orbs inbound. `3-power.jpg` is a wave 6 overdrive harvest from the bottom-right corner: combo x11, magnet + shield + overdrive all active, shards streaming in, weavers zigzagging. `4-over.jpg` is the game-over screen with the final score and full run stats (accuracy, time survived). All four are real renders of this game's own code, staged deterministically with `?shot=` and captured in headless Chrome.

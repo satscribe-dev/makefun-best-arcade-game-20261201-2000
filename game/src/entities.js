@@ -19,6 +19,7 @@ export function makePlayer(x, y) {
     spreadT: 0,
     magnetT: 0,
     slowT: 0,
+    overdriveT: 0,
     alive: true,
     trail: [], // recent positions for the engine trail
   };
@@ -78,6 +79,22 @@ export function makeChaser(rng, w, speedScale) {
   };
 }
 
+export function makeWeaver(rng, w, speedScale) {
+  return {
+    kind: 'enemy', type: 'weaver',
+    x: range(rng, 60, w - 60), y: -40,
+    vx: range(rng, -60, 60),
+    vy: range(rng, 130, 190) * speedScale,
+    r: 13,
+    hp: 2, maxHp: 2,
+    rot: 0, vr: 0,
+    speed: range(rng, 150, 210) * speedScale,
+    seed: rng(),
+    flash: 0,
+    score: 175,
+  };
+}
+
 export function makeSpitter(rng, w, speedScale) {
   return {
     kind: 'enemy', type: 'spitter',
@@ -120,13 +137,14 @@ export function makeBullet(x, y, angle, speed = 760) {
 }
 
 // --- power-ups ------------------------------------------------------------
-export const POWERUP_KINDS = ['spread', 'shield', 'magnet', 'slow', 'life'];
+export const POWERUP_KINDS = ['spread', 'shield', 'magnet', 'slow', 'life', 'overdrive'];
 export const POWERUP_LABEL = {
   spread: 'TRIPLE SHOT',
   shield: 'SHIELD',
   magnet: 'MAGNET',
   slow: 'SLOW TIME',
   life: '+1 LIFE',
+  overdrive: 'OVERDRIVE',
 };
 export const POWERUP_COLOR = {
   spread: COLORS.powerSpread,
@@ -134,10 +152,11 @@ export const POWERUP_COLOR = {
   magnet: COLORS.powerMagnet,
   slow: COLORS.powerSlow,
   life: COLORS.powerLife,
+  overdrive: COLORS.overdrive,
 };
 
 export function makePowerup(rng, x, y, kind = null) {
-  const k = kind || pick(rng, ['spread', 'shield', 'magnet', 'slow', 'spread', 'shield', 'magnet']);
+  const k = kind || pick(rng, ['spread', 'shield', 'magnet', 'slow', 'spread', 'shield', 'magnet', 'overdrive']);
   return {
     kind: 'powerup',
     sub: k,
