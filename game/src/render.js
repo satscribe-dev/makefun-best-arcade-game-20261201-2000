@@ -2,7 +2,7 @@
 // Canvas 2D, no images. Fonts are bundled in game/fonts/ (Orbitron display +
 // Rajdhani HUD) — zero network requests at runtime.
 // HUD rule, always: score across the top, wave top-left, lives top-right.
-import { COLORS, MAX_LIVES, VIEW, WAVE_TINTS } from './config.js';
+import { COLORS, MAX_LIVES, SHOP_ITEMS, SHOP_LAYOUT, VIEW, WAVE_TINTS } from './config.js';
 import { POWERUP_COLOR } from './entities.js';
 
 const TAU = Math.PI * 2;
@@ -66,7 +66,10 @@ export class Renderer {
     if (game.state === 'title') this.drawTitle(ctx, game, time);
     else if (game.state === 'over') this.drawGameOver(ctx, game, time);
     else this.drawHud(ctx, game, time);
-    if (game.state === 'paused') this.drawPaused(ctx);
+    if (game.state === 'paused') this.drawPaused(ctx, game);
+    // Iter-5: the shop draws OVER the frozen HUD — the field, the score and
+    // the wave you just cleared stay visible behind the depot.
+    if (game.state === 'shop') this.drawShop(ctx, game, time);
   }
 
   // --- backdrop -----------------------------------------------------------
@@ -727,15 +730,18 @@ export class Renderer {
       ctx.arc(p.x, p.y, p.r + 12, 0, TAU);
       ctx.stroke();
     }
-    // Magnet ring
-    if (p.magnetT > 0) {
-      ctx.strokeStyle = 'rgba(255,225,77,0.35)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 8]);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, PLAYER_MAGNET_R, 0, TAU);
-      ctx.stroke();
-      ctx.setLineDash([]);
+    // Magnet ring — Iter-5: radius follows the MAGNET COIL upgrade.
+    if (p.magnetT > 0 || game.upg.mag > 0) {
+      const mr = game.magnetRadius();
+      if (mr > 0) {
+        ctx.strokeStyle = 'rgba(255,225,77,0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 8]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, mr, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
   }
 
@@ -847,6 +853,22 @@ export class Renderer {
       ctx.fillRect(VIEW.w - 142, 84, 120 * Math.min(1, p.shield / 8), 6);
     }
 
+    // Iter-5: owned upgrades — small pills under the lives row, so every
+    // run's build reads at a glance. Only when something is owned.
+    const owned = SHOP_ITEMS.filter((it) => (game.upg[it.id] || 0) > 0);
+    if (owned.length > 0) {
+      ctx.textAlign = 'right';
+      ctx.font = FH(12);
+      const text = owned.map((it) => `${it.name} ${'I'.repeat(game.upg[it.id])}`).join('  ·  ');
+      const w = ctx.measureText(text).width + 24;
+      ctx.fillStyle = 'rgba(255,215,106,0.14)';
+      ctx.beginPath();
+      ctx.roundRect(VIEW.w - 22 - w, 100, w, 24, 8);
+      ctx.fill();
+      ctx.fillStyle = COLORS.gold;
+      ctx.fillText(text, VIEW.w - 34, 117);
+    }
+
     // Counters row — shard + kill chips under the top bar
     ctx.textAlign = 'left';
     ctx.font = FH(14);
@@ -873,14 +895,29 @@ export class Renderer {
     ctx.fill();
     ctx.fillStyle = '#8affff';
     ctx.fillText(`TIME ${wmm}:${wss}`, 334, 94);
+    // Iter-5: mutation chip — the wave's twist, visible all wave long.
+    let chipX = 452;
+    if (game.mutation) {
+      const m = game.mutation;
+      const label = `⬢ ${m.name}`;
+      ctx.font = FH(14);
+      const w = ctx.measureText(label).width + 28;
+      ctx.fillStyle = m.color + '33';
+      ctx.beginPath();
+      ctx.roundRect(chipX, 76, w, 26, 8);
+      ctx.fill();
+      ctx.fillStyle = m.color;
+      ctx.fillText(label, chipX + 12, 94);
+      chipX += w + 10;
+    }
     // Kill-streak chip — only once the streak is worth showing.
     if ((game.streak || 0) >= 5) {
       ctx.fillStyle = 'rgba(255,122,61,0.20)';
       ctx.beginPath();
-      ctx.roundRect(452, 76, 150, 26, 8);
+      ctx.roundRect(chipX, 76, 150, 26, 8);
       ctx.fill();
       ctx.fillStyle = '#ff9d5e';
-      ctx.fillText(`STREAK x${game.streak}`, 464, 94);
+      ctx.fillText(`STREAK x${game.streak}`, chipX + 12, 94);
     }
 
     // MAW boss bar — full-width, unmissable, when a boss is alive
@@ -911,7 +948,7 @@ export class Renderer {
     ctx.fillStyle = 'rgba(255,255,255,0.18)';
     ctx.fillRect(22, VIEW.h - 28, 120, 7);
     ctx.fillStyle = dashReady ? COLORS.powerSpread : COLORS.ship;
-    ctx.fillRect(22, VIEW.h - 28, 120 * (dashReady ? 1 : 1 - p.dashCd / 1.5), 7);
+    ctx.fillRect(22, VIEW.h - 28, 120 * (dashReady ? 1 : 1 - p.dashCd / game.dashCooldown()), 7);
     if (dashReady) {
       ctx.fillStyle = COLORS.powerSpread;
       ctx.font = FH(12);
@@ -966,6 +1003,13 @@ export class Renderer {
       ctx.fillStyle = COLORS.dim;
       ctx.font = FH(15);
       ctx.fillText(game.objective || '', VIEW.w / 2, 272);
+      // Iter-5: the mutation reads in the banner itself — every wave opens
+      // with its twist named out loud.
+      if (game.mutation) {
+        ctx.fillStyle = game.mutation.color;
+        ctx.font = FD(17);
+        ctx.fillText(`MUTATION: ${game.mutation.name} — ${game.mutation.tag}`, VIEW.w / 2, 302);
+      }
       ctx.globalAlpha = 1;
     }
 
@@ -975,6 +1019,135 @@ export class Renderer {
       ctx.lineWidth = 6;
       ctx.strokeRect(3, 3, VIEW.w - 6, VIEW.h - 6);
     }
+  }
+
+  // --- Iter-5: the SUPPLY DEPOT -------------------------------------------
+  // A shopfront, not another centered text screen: a row of five upgrade
+  // cards, a big shard bank, and a CONTINUE strip that previews the next
+  // wave's mutation. Gold on deep navy — nothing like title/pause/over.
+  drawShop(ctx, game, time) {
+    void time;
+    ctx.fillStyle = 'rgba(4,7,22,0.82)';
+    ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+    // Top strip: gold rule + header.
+    ctx.fillStyle = COLORS.gold;
+    ctx.fillRect(0, 0, VIEW.w, 4);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.gold;
+    ctx.font = FD(40);
+    ctx.shadowColor = COLORS.gold;
+    ctx.shadowBlur = 18;
+    ctx.fillText('◆ SUPPLY DEPOT ◆', VIEW.w / 2, 78);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = COLORS.dim;
+    ctx.font = FH(16);
+    ctx.fillText(`WAVE ${game.wave} CLEAR — SPEND SHARDS, THEN FACE WAVE ${game.wave + 1}`, VIEW.w / 2, 108);
+    // Bank — top-right, big.
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COLORS.shard;
+    ctx.font = FD(26);
+    ctx.fillText(`◆ ${game.bank}`, VIEW.w - 68, 76);
+    ctx.fillStyle = COLORS.dim;
+    ctx.font = FH(13);
+    ctx.fillText('SHARDS BANK', VIEW.w - 68, 98);
+    // Upgrade cards.
+    const L = SHOP_LAYOUT;
+    for (let i = 0; i < SHOP_ITEMS.length; i++) {
+      const it = SHOP_ITEMS[i];
+      const x = L.x0 + i * (L.cardW + L.gap);
+      const y = L.y;
+      const level = game.upg[it.id] || 0;
+      const maxed = level >= it.max;
+      const cost = maxed ? 0 : it.costs[level];
+      const afford = !maxed && game.bank >= cost;
+      const sel = game.shopSel === i;
+      ctx.fillStyle = sel ? 'rgba(255,215,106,0.16)' : 'rgba(10,16,48,0.92)';
+      ctx.beginPath();
+      ctx.roundRect(x, y, L.cardW, L.cardH, 12);
+      ctx.fill();
+      ctx.lineWidth = sel ? 3 : 1.5;
+      ctx.strokeStyle = sel ? COLORS.gold : 'rgba(255,255,255,0.16)';
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = it.color;
+      ctx.font = FD(44);
+      ctx.fillText(it.icon, x + L.cardW / 2, y + 64);
+      ctx.fillStyle = COLORS.text;
+      ctx.font = FD(16);
+      ctx.fillText(it.name, x + L.cardW / 2, y + 100);
+      ctx.fillStyle = COLORS.dim;
+      ctx.font = FH(13);
+      this.wrapText(ctx, it.desc, x + L.cardW / 2, y + 126, L.cardW - 24, 18);
+      for (let k = 0; k < it.max; k++) {
+        const px = x + L.cardW / 2 - (it.max * 22) / 2 + k * 22 + 8;
+        ctx.fillStyle = k < level ? it.color : 'rgba(255,255,255,0.18)';
+        ctx.beginPath();
+        ctx.arc(px, y + 208, 6, 0, TAU);
+        ctx.fill();
+      }
+      ctx.font = FD(20);
+      if (maxed) {
+        ctx.fillStyle = COLORS.powerSpread;
+        ctx.fillText('MAXED', x + L.cardW / 2, y + 252);
+      } else {
+        ctx.fillStyle = afford ? COLORS.gold : COLORS.danger;
+        ctx.fillText(`◆ ${cost}`, x + L.cardW / 2, y + 252);
+      }
+      ctx.fillStyle = COLORS.dim;
+      ctx.font = FH(12);
+      ctx.fillText(`[ ${i + 1} ]`, x + L.cardW / 2, y + 280);
+    }
+    // CONTINUE strip — selection row 5. Previews the next mutation.
+    const bx = VIEW.w / 2 - L.btnW / 2;
+    const by = L.btnY;
+    const selC = game.shopSel === 5;
+    ctx.fillStyle = selC ? 'rgba(255,215,106,0.22)' : 'rgba(10,16,48,0.92)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, L.btnW, L.btnH, 12);
+    ctx.fill();
+    ctx.lineWidth = selC ? 3 : 1.5;
+    ctx.strokeStyle = selC ? COLORS.gold : 'rgba(255,255,255,0.16)';
+    ctx.stroke();
+    ctx.fillStyle = COLORS.text;
+    ctx.font = FD(18);
+    ctx.textAlign = 'center';
+    ctx.fillText(`CONTINUE → WAVE ${game.wave + 1}`, VIEW.w / 2, by + 34);
+    if (game.nextMutation) {
+      const m = game.nextMutation;
+      const label = `NEXT: ${m.name} — ${m.tag}`;
+      ctx.font = FH(14);
+      const w = ctx.measureText(label).width + 28;
+      const mx = bx + L.btnW + 16;
+      ctx.fillStyle = m.color + '33';
+      ctx.beginPath();
+      ctx.roundRect(mx, by + 6, w, 42, 10);
+      ctx.fill();
+      ctx.fillStyle = m.color;
+      ctx.textAlign = 'left';
+      ctx.fillText(label, mx + 14, by + 33);
+    }
+    ctx.fillStyle = COLORS.dim;
+    ctx.font = FH(14);
+    ctx.textAlign = 'center';
+    ctx.fillText('W / S SELECT · ENTER BUY / CONTINUE · 1–5 BUY DIRECT · C CONTINUE · CLICK A CARD', VIEW.w / 2, 606);
+  }
+
+  // Word-wrap a short string, centered on cx, starting at y.
+  wrapText(ctx, text, cx, y, maxW, lineH) {
+    const words = text.split(' ');
+    let line = '';
+    let yy = y;
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, cx, yy);
+        line = w;
+        yy += lineH;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, cx, yy);
   }
 
   // --- screens ------------------------------------------------------------
@@ -1019,6 +1192,10 @@ export class Renderer {
     ctx.font = FH(19);
     ctx.fillText('MOVE  WASD / ARROWS      AIM  MOUSE      FIRE  HOLD SPACE / CLICK', VIEW.w / 2, 412);
     ctx.fillText('DASH  SHIFT / RIGHT-CLICK      PAUSE  P      MUTE  M', VIEW.w / 2, 442);
+    // Iter-5: the new systems get one line on the title itself.
+    ctx.fillStyle = COLORS.gold;
+    ctx.font = FH(15);
+    ctx.fillText('NEW — SUPPLY DEPOT BETWEEN WAVES · EVERY WAVE ROLLS A MUTATION', VIEW.w / 2, 378);
     ctx.fillStyle = COLORS.dim;
     ctx.font = FB(15);
     ctx.fillText('Chain shards fast to build your combo — grab shards near enemies for a BRAVE bonus.', VIEW.w / 2, 482);
@@ -1061,10 +1238,12 @@ export class Renderer {
       ctx.fillText('★ NEW BEST ★', VIEW.w / 2, 352);
     }
 
-    // Stats grid — now with accuracy + run time.
+    // Stats grid — now with accuracy + run time + Iter-5 upgrades/mutations.
     const acc = game.stats.shots > 0 ? Math.round((game.stats.hits / game.stats.shots) * 100) : 0;
     const mm = Math.floor((game.runTime || 0) / 60);
     const ss = Math.floor((game.runTime || 0) % 60).toString().padStart(2, '0');
+    const upgText = SHOP_ITEMS.filter((it) => (game.upg[it.id] || 0) > 0)
+      .map((it) => `${it.name} ${'I'.repeat(game.upg[it.id])}`).join(' · ') || 'NONE';
     const stats = [
       ['WAVE REACHED', String(game.wave)],
       ['SHARDS HARVESTED', String(game.collected)],
@@ -1073,10 +1252,66 @@ export class Renderer {
       ['BRAVE BONUSES', String(game.brave)],
       ['ACCURACY', `${acc}%`],
       ['TIME SURVIVED', `${mm}:${ss}`],
+      ['UPGRADES', upgText],
+      ['MUTATIONS FACED', String(game.mutationsSeen || 0)],
     ];
     ctx.font = FH(17);
-    let y = 404;
+    let y = 390;
     for (const [label, val] of stats) {
+      ctx.fillStyle = COLORS.dim;
+      ctx.textAlign = 'right';
+      ctx.fillText(label, VIEW.w / 2 - 14, y);
+      ctx.fillStyle = COLORS.text;
+      ctx.textAlign = 'left';
+      ctx.fillText(val, VIEW.w / 2 + 14, y);
+      y += 26;
+    }
+
+    const blink = Math.floor(time * 2) % 2 === 0;
+    if (blink) {
+      ctx.fillStyle = COLORS.gold;
+      ctx.textAlign = 'center';
+      ctx.font = FD(22);
+      ctx.fillText('— PRESS R FOR INSTANT RESTART —', VIEW.w / 2, 656);
+    }
+    void time;
+  }
+
+  // Iter-5: pause is a run-report card — wave, score, bank, build, mutation
+  // — a different screen from title/shop/over, not the same template.
+  drawPaused(ctx, game) {
+    ctx.fillStyle = 'rgba(5,8,26,0.72)';
+    ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+    const cw = 560;
+    const ch = 360;
+    const cx = VIEW.w / 2 - cw / 2;
+    const cy = VIEW.h / 2 - ch / 2;
+    ctx.fillStyle = 'rgba(10,16,48,0.95)';
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, cw, ch, 14);
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = COLORS.ship;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.ship;
+    ctx.font = FD(30);
+    ctx.fillText('❚❚  PAUSED', VIEW.w / 2, cy + 56);
+    ctx.fillStyle = COLORS.dim;
+    ctx.font = FH(14);
+    ctx.fillText('RUN REPORT — YOUR BUILD SO FAR', VIEW.w / 2, cy + 84);
+    const upgText = SHOP_ITEMS.filter((it) => (game.upg[it.id] || 0) > 0)
+      .map((it) => `${it.name} ${'I'.repeat(game.upg[it.id])}`).join(' · ') || 'NONE YET — VISIT THE DEPOT';
+    const rows = [
+      ['WAVE', String(game.wave)],
+      ['SCORE', Math.floor(game.score).toLocaleString('en-US')],
+      ['SHARDS BANK', `◆ ${game.bank}`],
+      ['UPGRADES', upgText],
+      ['MUTATION', game.mutation ? `${game.mutation.name} — ${game.mutation.tag}` : '—'],
+    ];
+    ctx.font = FH(16);
+    let y = cy + 128;
+    for (const [label, val] of rows) {
       ctx.fillStyle = COLORS.dim;
       ctx.textAlign = 'right';
       ctx.fillText(label, VIEW.w / 2 - 14, y);
@@ -1085,29 +1320,12 @@ export class Renderer {
       ctx.fillText(val, VIEW.w / 2 + 14, y);
       y += 30;
     }
-
-    const blink = Math.floor(time * 2) % 2 === 0;
-    if (blink) {
-      ctx.fillStyle = COLORS.gold;
-      ctx.textAlign = 'center';
-      ctx.font = FD(22);
-      ctx.fillText('— PRESS R FOR INSTANT RESTART —', VIEW.w / 2, 640);
-    }
-    void time;
-  }
-
-  drawPaused(ctx) {
-    ctx.fillStyle = 'rgba(5,8,26,0.6)';
-    ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = COLORS.text;
-    ctx.font = FD(48);
-    ctx.fillText('PAUSED', VIEW.w / 2, VIEW.h / 2);
     ctx.fillStyle = COLORS.dim;
-    ctx.font = FH(18);
-    ctx.fillText('Press P to resume', VIEW.w / 2, VIEW.h / 2 + 40);
+    ctx.textAlign = 'center';
+    ctx.font = FH(16);
+    ctx.fillText('Press P to resume', VIEW.w / 2, cy + ch - 24);
   }
 }
 
-// Magnet ring radius is a render-time constant (matches PLAYER.magnetR).
-const PLAYER_MAGNET_R = 190;
+// Magnet ring radius was a render-time constant; Iter-5 reads it from
+// game.magnetRadius() (MAGNET COIL upgrade) instead.

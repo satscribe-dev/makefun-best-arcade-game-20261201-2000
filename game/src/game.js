@@ -1,14 +1,14 @@
 // VOID HARVEST — the game itself. One job: rules, state, and the update loop.
-// States: title → playing → (wave clear intermission) → over. P pauses.
+// States: title → playing → shop → playing → over. P pauses.
 import {
   BRAVE_RADIUS, COLORS, COMBO_MAX, COMBO_WINDOW, MAX_LIVES,
-  PLAYER, SCORE, VIEW,
+  PLAYER, SCORE, SHOP_ITEMS, SHOP_LAYOUT, VIEW,
 } from './config.js';
 import {
   burst, circleHit, clamp, makeBullet, makeChaser, makeDrifter, makeFloater,
   makeOrb, makePlayer, makePowerup, makeShard, makeSpitter, makeWeaver,
 } from './entities.js';
-import { buildQueue, waveName, wavePlan } from './waves.js';
+import { buildQueue, rollMutation, waveName, wavePlan } from './waves.js';
 import { chance, liveRng, range } from './random.js';
 import { Renderer } from './render.js';
 import { Sfx } from './audio.js';
@@ -80,6 +80,16 @@ export class Game {
     this.waveTime = 0; // seconds since this wave started (HUD wave timer)
     this.streak = 0; // kills since last damage (HUD kill-streak)
     this.stats = { shots: 0, hits: 0 };
+    // Iter-5: between-wave economy + per-wave variety.
+    this.bank = 0; // spendable shards (collected minus spent)
+    this.spent = 0;
+    this.upg = { fire: 0, dmg: 0, mag: 0, life: 0, dash: 0 };
+    this.mutation = null; // this wave's rolled mutation (null on wave 1)
+    this.nextMutation = null; // rolled in the shop, previewed before the wave
+    this.shopSel = 0; // 0..4 = upgrade card, 5 = CONTINUE
+    this.shopMouseDown = false;
+    this.mutationsSeen = 0;
+    this.upgradesBought = []; // names, for the game-over run report
   }
 
   start() {
@@ -90,10 +100,12 @@ export class Game {
     this.sfx.waveHorn();
   }
 
-  startWave(n) {
+  startWave(n, mutation = null) {
     this.wave = n;
-    const plan = wavePlan(n);
+    const plan = wavePlan(n, mutation);
     this.plan = plan;
+    this.mutation = plan.mutation;
+    if (plan.mutation) this.mutationsSeen += 1;
     this.spawnQueue = buildQueue(plan, this.rng);
     this.waveTotal = plan.total;
     this.spawnT = 0.4;
@@ -112,6 +124,62 @@ export class Game {
     }
   }
 
+  // --- Iter-5: shop + upgrades --------------------------------------------
+  // Wave clear opens the SUPPLY DEPOT instead of jumping straight to the
+  // next wave. The next wave's mutation is rolled HERE so the shop can
+  // preview it ("NEXT: WAVE 4 — SWIFT").
+  openShop() {
+    this.state = 'shop';
+    this.shopSel = 0;
+    this.shopMouseDown = false;
+    this.nextMutation = rollMutation(this.wave + 1, this.rng);
+    this.sfx.powerup();
+  }
+
+  shopContinue() {
+    this.state = 'playing';
+    const mut = this.nextMutation;
+    this.nextMutation = null;
+    this.startWave(this.wave + 1, mut);
+    this.sfx.waveHorn();
+  }
+
+  buyUpgrade(id) {
+    const item = SHOP_ITEMS.find((s) => s.id === id);
+    if (!item) return false;
+    const level = this.upg[id];
+    if (level >= item.max) return false;
+    const cost = item.costs[level];
+    if (this.bank < cost) return false;
+    this.bank -= cost;
+    this.spent += cost;
+    this.upg[id] += 1;
+    if (id === 'life') this.lives = Math.min(MAX_LIVES, this.lives + 1);
+    this.upgradesBought.push(item.name);
+    this.sfx.powerup();
+    return true;
+  }
+
+  // Effective stats with shop upgrades applied (base values live in config).
+  fireRate() {
+    return PLAYER.fireRate * Math.pow(0.85, this.upg.fire);
+  }
+
+  bulletDamage() {
+    return 1 + this.upg.dmg;
+  }
+
+  dashCooldown() {
+    return PLAYER.dashCooldown * Math.pow(0.75, this.upg.dash);
+  }
+
+  magnetRadius() {
+    // MAGNET COIL pulls shards always (no power-up needed); the power-up
+    // magnet uses the full coil-boosted radius.
+    if (this.player.magnetT > 0) return PLAYER.magnetR * Math.pow(1.4, this.upg.mag);
+    return this.upg.mag > 0 ? 95 * Math.pow(1.4, this.upg.mag) : 0;
+  }
+
   // Spawn one queued enemy. Consecutive drifters arrive in a loose cluster
   // (a squad formation), not scattered at random.
   spawnOne(type) {
@@ -123,6 +191,12 @@ export class Game {
     else if (type === 'weaver') e = makeWeaver(this.rng, VIEW.w, plan.speedScale);
     else if (type === 'maw') e = makeDrifter(this.rng, VIEW.w, plan.speedScale, true);
     if (!e) return;
+    // Iter-5: the wave mutation scales enemy HP for real (ARMORED = +60%).
+    const hpMul = plan.hpMul || 1;
+    if (hpMul !== 1) {
+      e.maxHp = Math.max(1, Math.round(e.maxHp * hpMul));
+      e.hp = e.maxHp;
+    }
     if (type === 'drifter' && this.lastSpawnType === 'drifter' && this.lastSpawnX != null) {
       e.x = clamp(this.lastSpawnX + range(this.rng, -170, 170), 60, VIEW.w - 60);
     }
@@ -297,7 +371,7 @@ export class Game {
       p.dashX = dx / d;
       p.dashY = dy / d;
       p.dashTime = PLAYER.dashTime;
-      p.dashCd = PLAYER.dashCooldown;
+      p.dashCd = this.dashCooldown();
       p.invuln = Math.max(p.invuln, 0.25);
       burst(this.particles, p.x, p.y, COLORS.ship, 10, 200, 0.4, 3);
       this.sfx.dash();
@@ -308,9 +382,10 @@ export class Game {
     if (p.trail.length > 14) p.trail.shift();
 
     // Fire toward the mouse; triple shot while the power-up lasts.
-    // OVERDRIVE: ~2x fire rate and faster rounds.
+    // OVERDRIVE: ~2x fire rate and faster rounds. RAPID FIRE shop upgrade
+    // stacks on top (fireRate() applies the upgrade multiplier).
     if (input.firing && p.fireCd <= 0) {
-      p.fireCd = p.overdriveT > 0 ? PLAYER.fireRate * 0.55 : PLAYER.fireRate;
+      p.fireCd = p.overdriveT > 0 ? this.fireRate() * 0.55 : this.fireRate();
       const bSpeed = p.overdriveT > 0 ? PLAYER.bulletSpeed * 1.35 : PLAYER.bulletSpeed;
       const spread = p.spreadT > 0 ? [-0.16, 0, 0.16] : [0];
       for (const off of spread) {
@@ -355,7 +430,7 @@ export class Game {
         if (e.hp <= 0) continue;
         if (circleHit(b, e)) {
           b.life = 0;
-          e.hp -= 1;
+          e.hp -= this.bulletDamage();
           e.flash = 0.09;
           this.stats.hits += 1;
           burst(this.particles, b.x, b.y, '#ffffff', 3, 120, 0.25, 2);
@@ -412,7 +487,9 @@ export class Game {
       s.y = e.y;
       s.vy = 30;
     } else if (roll < 0.6) {
-      for (let i = 0; i < 2; i++) {
+      // Iter-5: RICH FIELD doubles kill shard drops (dropMul on the plan).
+      const n = Math.max(1, Math.round(2 * (this.plan.dropMul || 1)));
+      for (let i = 0; i < n; i++) {
         const s = makeShard(this.rng, VIEW.w, VIEW.h, 'star');
         s.x = e.x + range(this.rng, -20, 20);
         s.y = e.y;
@@ -483,7 +560,7 @@ export class Game {
 
   updateShards(dt) {
     const p = this.player;
-    const magnetR = p.magnetT > 0 ? PLAYER.magnetR : 0;
+    const magnetR = this.magnetRadius();
     for (const s of this.shards) {
       s.rot += s.vr * dt;
       if (magnetR > 0 && p.alive) {
@@ -501,6 +578,7 @@ export class Game {
       if (p.alive && circleHit(s, { x: p.x, y: p.y, r: p.r + 10 })) {
         s.y = VIEW.h + 999; // consumed below
         this.collected += 1;
+        this.bank += 1; // Iter-5: every shard is shop currency too
         this.bumpCombo();
         const mult = this.comboMult();
         let pts = Math.round(s.value * mult);
@@ -626,7 +704,9 @@ export class Game {
         this.clearT = 3.0;
       }
       this.clearT -= dt;
-      if (this.clearT <= 0) this.startWave(this.wave + 1);
+      // Iter-5: a cleared wave opens the SUPPLY DEPOT (shop) instead of
+      // jumping straight to the next wave — the run's one breathing room.
+      if (this.clearT <= 0) this.openShop();
     }
   }
 
@@ -648,6 +728,43 @@ export class Game {
       this.start();
     } else if (this.state === 'over' && (input.wasPressed('r') || input.wasPressed('enter'))) {
       this.start();
+    } else if (this.state === 'shop') {
+      // Iter-5 shop controls: W/S or arrows move the selection, Enter buys
+      // (or continues on the CONTINUE row), 1-5 buy directly, C continues.
+      if (input.wasPressed('w') || input.wasPressed('arrowup')) {
+        this.shopSel = (this.shopSel + 5) % 6;
+      } else if (input.wasPressed('s') || input.wasPressed('arrowdown')) {
+        this.shopSel = (this.shopSel + 1) % 6;
+      }
+      if (input.wasPressed('enter') || input.wasPressed(' ')) {
+        if (this.shopSel === 5) this.shopContinue();
+        else if (!this.buyUpgrade(SHOP_ITEMS[this.shopSel].id)) this.sfx.blip(160, 120, 0.1, 'square', 0.6);
+      }
+      for (let i = 0; i < 5; i++) {
+        if (input.wasPressed(String(i + 1))) {
+          this.shopSel = i;
+          if (!this.buyUpgrade(SHOP_ITEMS[i].id)) this.sfx.blip(160, 120, 0.1, 'square', 0.6);
+        }
+      }
+      if (input.wasPressed('c')) this.shopContinue();
+      // Mouse click on a card buys it; click on CONTINUE starts the wave.
+      const clicked = input.mouse.down && !this.shopMouseDown;
+      this.shopMouseDown = input.mouse.down;
+      if (clicked) {
+        const mx = input.mouse.x;
+        const my = input.mouse.y;
+        for (let i = 0; i < 5; i++) {
+          const cx = SHOP_LAYOUT.x0 + i * (SHOP_LAYOUT.cardW + SHOP_LAYOUT.gap);
+          if (mx >= cx && mx <= cx + SHOP_LAYOUT.cardW && my >= SHOP_LAYOUT.y && my <= SHOP_LAYOUT.y + SHOP_LAYOUT.cardH) {
+            this.shopSel = i;
+            if (!this.buyUpgrade(SHOP_ITEMS[i].id)) this.sfx.blip(160, 120, 0.1, 'square', 0.6);
+          }
+        }
+        const bx = VIEW.w / 2 - SHOP_LAYOUT.btnW / 2;
+        if (mx >= bx && mx <= bx + SHOP_LAYOUT.btnW && my >= SHOP_LAYOUT.btnY && my <= SHOP_LAYOUT.btnY + SHOP_LAYOUT.btnH) {
+          this.shopContinue();
+        }
+      }
     } else if (this.state === 'playing' && input.wasPressed('p')) {
       this.state = 'paused';
     } else if (this.state === 'paused' && input.wasPressed('p')) {

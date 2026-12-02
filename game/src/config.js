@@ -94,3 +94,73 @@ export function waveObjective(n) {
   if (n >= 2) return 'CLEAR ALL HOSTILES — WEAVERS ZIGZAG';
   return 'CLEAR ALL HOSTILES';
 }
+
+// --- Iter-5: wave mutations ------------------------------------------------
+// Every wave from wave 2 rolls ONE mutation. Each one changes real numbers
+// (enemy count / HP / speed / shard rain / ember chance) — never a label
+// only — and shows as a big banner + a HUD chip for the whole wave.
+export const MUTATIONS = {
+  swarm: {
+    id: 'swarm', name: 'SWARM', color: '#ff5d73',
+    tag: 'ENEMIES +40% · HP −10%',
+    countMul: 1.4, hpMul: 0.9, speedMul: 1, shardMul: 1, dropMul: 1, emberChance: null,
+  },
+  armored: {
+    id: 'armored', name: 'ARMORED', color: '#c86bff',
+    tag: 'ENEMY HP +60% · SPEED −15%',
+    countMul: 1, hpMul: 1.6, speedMul: 0.85, shardMul: 1, dropMul: 1, emberChance: null,
+  },
+  rich: {
+    id: 'rich', name: 'RICH FIELD', color: '#ffd76a',
+    tag: 'SHARD RAIN ×2 · ENEMIES −20%',
+    countMul: 0.8, hpMul: 1, speedMul: 1, shardMul: 0.5, dropMul: 2, emberChance: null,
+  },
+  swift: {
+    id: 'swift', name: 'SWIFT', color: '#8affff',
+    tag: 'ENEMY SPEED +35% · HP −10%',
+    countMul: 1, hpMul: 0.9, speedMul: 1.35, shardMul: 1, dropMul: 1, emberChance: null,
+  },
+  ember: {
+    id: 'ember', name: 'EMBER STORM', color: '#ff7a3d',
+    tag: 'EMBERS EVERYWHERE · SHARDS +50%',
+    countMul: 1, hpMul: 1, speedMul: 1, shardMul: 0.7, dropMul: 1.5, emberChance: 0.4,
+  },
+};
+
+// --- Iter-5: between-wave shop --------------------------------------------
+// Shards harvested during the run are the shop currency. Prices rise per
+// level; every upgrade is permanent for the rest of the run.
+export const SHOP_ITEMS = [
+  {
+    id: 'fire', name: 'RAPID FIRE', icon: '»', color: '#aefcff',
+    desc: 'Fire rate +15% per level. More rounds downrange, faster.',
+    costs: [150, 300, 500], max: 3,
+  },
+  {
+    id: 'dmg', name: 'HEAVY ROUNDS', icon: '✦', color: '#ff9d5e',
+    desc: 'Bullet damage +1 per level. Drifters pop in one hit at level 2.',
+    costs: [150, 300, 500], max: 3,
+  },
+  {
+    id: 'mag', name: 'MAGNET COIL', icon: '◉', color: '#ffe14d',
+    desc: 'Pulls shards toward you always (+40% per level). No power-up needed.',
+    costs: [120, 250, 450], max: 3,
+  },
+  {
+    id: 'life', name: 'EXTRA HULL', icon: '+', color: '#ff6b9d',
+    desc: '+1 life right now, up to the 5-life cap. Survive one more hit.',
+    costs: [250, 450], max: 2,
+  },
+  {
+    id: 'dash', name: 'SWIFT DASH', icon: '»»', color: '#7dff5e',
+    desc: 'Dash cooldown −25% per level. Dodge more, wait less.',
+    costs: [150, 300], max: 2,
+  },
+];
+
+// Shop card geometry — shared by the renderer (draw) and the game
+// (click hit-testing) so the two can never drift apart.
+export const SHOP_LAYOUT = {
+  x0: 68, cardW: 216, cardH: 300, gap: 16, y: 168,
+  btnW: 340, btnH: 54, btnY: 508,
+};

@@ -1,25 +1,43 @@
 // VOID HARVEST — the wave director. One job: decide what each wave throws.
 // Escalation is readable: more drifters, hunters from wave 2, spitters from
 // wave 3, a big MAW every 5th wave. Shard rain keeps the harvest loop fed.
-import { WAVE_NAMES, waveObjective } from './config.js';
+import { MUTATIONS, WAVE_NAMES, waveObjective } from './config.js';
 
 export function waveName(n) {
   return WAVE_NAMES[(n - 1) % WAVE_NAMES.length];
 }
 
+// Iter-5: wave 1 is always clean; every wave from wave 2 rolls ONE mutation.
+// The roll happens in the shop (so the shop can preview the next wave).
+export function rollMutation(n, rng) {
+  if (n < 2) return null;
+  const pool = Object.values(MUTATIONS);
+  return pool[Math.floor(rng() * pool.length)];
+}
+
 // How many of each enemy a wave fields, and how fast the spawner drips them in.
 // Iter-3: the skies are CROWDED — wave 1 alone fields 11 drifters, spawns drip
 // 2-3x faster, and the first six arrive as one opening squad (see buildQueue).
-export function wavePlan(n) {
-  const drifters = 8 + n * 3;
-  const chasers = n >= 2 ? Math.floor(n / 2) + 2 : 0;
-  const spitters = n >= 3 ? Math.floor((n - 1) / 2) + 1 : 0;
-  const weavers = n >= 2 ? Math.floor(n / 2) + 2 : 0;
+// Iter-5: the mutation's multipliers apply for real — counts, speed, shard
+// rain, ember chance and kill-drop volume all change, never just a label.
+export function wavePlan(n, mutation = null) {
+  const m = mutation || null;
+  const countMul = m ? m.countMul : 1;
+  const speedMul = m ? m.speedMul : 1;
+  const shardMul = m ? m.shardMul : 1;
+  const drifters = Math.round((8 + n * 3) * countMul);
+  const chasers = n >= 2 ? Math.round((Math.floor(n / 2) + 2) * countMul) : 0;
+  const spitters = n >= 3 ? Math.round((Math.floor((n - 1) / 2) + 1) * countMul) : 0;
+  const weavers = n >= 2 ? Math.round((Math.floor(n / 2) + 2) * countMul) : 0;
   const maw = n % 5 === 0 ? 1 : 0;
   return {
     n,
     name: waveName(n),
     objective: waveObjective(n),
+    mutation: m,
+    hpMul: m ? m.hpMul : 1,
+    speedMul,
+    dropMul: m ? m.dropMul : 1,
     drifters,
     chasers,
     spitters,
@@ -27,9 +45,11 @@ export function wavePlan(n) {
     maw,
     total: drifters + chasers + spitters + weavers + maw,
     spawnInterval: Math.max(0.28, 0.55 - n * 0.05),
-    shardInterval: Math.max(0.35, 0.7 - n * 0.03),
-    speedScale: 1 + (n - 1) * 0.06,
-    emberChance: Math.min(0.22, 0.06 + n * 0.015),
+    shardInterval: Math.max(0.35, 0.7 - n * 0.03) * shardMul,
+    speedScale: (1 + (n - 1) * 0.06) * speedMul,
+    emberChance: m && m.emberChance != null
+      ? m.emberChance
+      : Math.min(0.22, 0.06 + n * 0.015),
   };
 }
 
