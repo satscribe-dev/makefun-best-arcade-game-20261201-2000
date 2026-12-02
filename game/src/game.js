@@ -17,7 +17,15 @@ import { Input } from './input.js';
 export class Game {
   constructor(canvas) {
     this.canvas = canvas;
+    // HD: 2x internal supersampling — the backing store is 2560x1440 while
+    // the CSS box stays 1280x720, so the browser downscales and every edge,
+    // glow and glyph renders visibly sharper. No network, no extra draw
+    // calls; all game code keeps working in 1280x720 logical space.
+    const HD = 2;
+    canvas.width = VIEW.w * HD;
+    canvas.height = VIEW.h * HD;
     this.ctx = canvas.getContext('2d');
+    this.ctx.setTransform(HD, 0, 0, HD, 0, 0);
     this.renderer = new Renderer(this.ctx);
     this.input = new Input(canvas);
     this.sfx = new Sfx();
@@ -59,9 +67,18 @@ export class Game {
     this.bannerText = '';
     this.objective = '';
     this.shake = 0;
+    this.flashT = 0; // combo tier-up screen flash, decays in update()
     this.clearT = 0;
     this.runTime = 0;
     this.slowmo = 1;
+    this.debris = []; // drifting rocks — visual life, no collision
+    this.meteors = []; // occasional background streaks
+    this.debrisT = 0;
+    this.meteorT = 4;
+    this.lastSpawnX = null;
+    this.lastSpawnType = null;
+    this.waveTime = 0; // seconds since this wave started (HUD wave timer)
+    this.streak = 0; // kills since last damage (HUD kill-streak)
     this.stats = { shots: 0, hits: 0 };
   }
 
@@ -85,6 +102,33 @@ export class Game {
     this.objective = plan.objective;
     this.bannerT = 2.4;
     this.clearT = 0;
+    this.waveTime = 0;
+    // Opening squad: the first six queued enemies arrive at once — wave 1
+    // opens with 6+ hostiles on screen, not a one-by-one trickle.
+    let opened = 0;
+    while (this.spawnQueue.length > 0 && opened < 6) {
+      this.spawnOne(this.spawnQueue.shift());
+      opened++;
+    }
+  }
+
+  // Spawn one queued enemy. Consecutive drifters arrive in a loose cluster
+  // (a squad formation), not scattered at random.
+  spawnOne(type) {
+    const plan = this.plan;
+    let e = null;
+    if (type === 'drifter') e = makeDrifter(this.rng, VIEW.w, plan.speedScale);
+    else if (type === 'chaser') e = makeChaser(this.rng, VIEW.w, plan.speedScale);
+    else if (type === 'spitter') e = makeSpitter(this.rng, VIEW.w, plan.speedScale);
+    else if (type === 'weaver') e = makeWeaver(this.rng, VIEW.w, plan.speedScale);
+    else if (type === 'maw') e = makeDrifter(this.rng, VIEW.w, plan.speedScale, true);
+    if (!e) return;
+    if (type === 'drifter' && this.lastSpawnType === 'drifter' && this.lastSpawnX != null) {
+      e.x = clamp(this.lastSpawnX + range(this.rng, -170, 170), 60, VIEW.w - 60);
+    }
+    this.enemies.push(e);
+    this.lastSpawnX = e.x;
+    this.lastSpawnType = type;
   }
 
   // --- scoring ------------------------------------------------------------
@@ -94,9 +138,15 @@ export class Game {
   }
 
   bumpCombo() {
+    const before = this.combo;
     this.combo = Math.min(this.combo + 1, 99);
     this.comboT = COMBO_WINDOW;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+    // Combo tier-up: every 5th chain flashes the screen gold + a big floater.
+    if (this.combo % 5 === 0 && this.combo > before) {
+      this.flashT = 0.35;
+      this.floaters.push(makeFloater(VIEW.w / 2, 200, `COMBO x${this.combo}!`, COLORS.gold, 26));
+    }
   }
 
   comboMult() {
@@ -115,6 +165,7 @@ export class Game {
 
     if (this.bannerT > 0) this.bannerT -= rawDt;
     if (this.shake > 0) this.shake = Math.max(0, this.shake - rawDt * 26);
+    if (this.flashT > 0) this.flashT = Math.max(0, this.flashT - rawDt);
     if (this.comboT > 0) {
       this.comboT -= rawDt;
       if (this.comboT <= 0) this.combo = 0;
@@ -128,9 +179,11 @@ export class Game {
       return;
     }
     this.runTime += rawDt;
+    this.waveTime += rawDt;
 
     this.updatePlayer(dt, rawDt);
     this.updateSpawning(dt);
+    this.updateDebris(dt);
     this.updateBullets(dt);
     this.updateEnemies(dt);
     this.updateShards(dt);
@@ -156,6 +209,50 @@ export class Game {
     if (this.state === 'title' && this.shards.length < 14) {
       this.shards.push(makeShard(this.rng, VIEW.w, VIEW.h, chance(this.rng, 0.15) ? 'ember' : 'star'));
     }
+    this.updateDebris(dt);
+  }
+
+  // Drifting rocks (visual only, no collision) + occasional meteors streaking
+  // across the background — the void never sits still.
+  updateDebris(dt) {
+    this.debrisT -= dt;
+    if (this.debrisT <= 0 && this.debris.length < 12) {
+      this.debrisT = range(this.rng, 0.5, 1.2);
+      this.debris.push({
+        x: range(this.rng, 0, VIEW.w), y: -30,
+        r: range(this.rng, 6, 16),
+        vx: range(this.rng, -12, 12), vy: range(this.rng, 18, 42),
+        rot: range(this.rng, 0, Math.PI * 2), vr: range(this.rng, -0.6, 0.6),
+        verts: 6 + Math.floor(this.rng() * 3), seed: this.rng(),
+      });
+    }
+    for (const d of this.debris) {
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.rot += d.vr * dt;
+      if (d.y > VIEW.h + 30) {
+        d.y = -30;
+        d.x = range(this.rng, 0, VIEW.w);
+      }
+    }
+    this.meteorT -= dt;
+    if (this.meteorT <= 0) {
+      this.meteorT = range(this.rng, 6, 12);
+      const fromLeft = this.rng() < 0.5;
+      this.meteors.push({
+        x: fromLeft ? -40 : VIEW.w + 40,
+        y: range(this.rng, 60, 300),
+        vx: (fromLeft ? 1 : -1) * range(this.rng, 420, 620),
+        vy: range(this.rng, 120, 220),
+        life: range(this.rng, 1.2, 1.8),
+      });
+    }
+    for (const m of this.meteors) {
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      m.life -= dt;
+    }
+    this.meteors = this.meteors.filter((m) => m.life > 0);
   }
 
   updatePlayer(dt, rawDt) {
@@ -233,12 +330,7 @@ export class Game {
       this.spawnT -= dt;
       if (this.spawnT <= 0) {
         this.spawnT = plan.spawnInterval * range(this.rng, 0.75, 1.25);
-        const type = this.spawnQueue.shift();
-        if (type === 'drifter') this.enemies.push(makeDrifter(this.rng, VIEW.w, plan.speedScale));
-        else if (type === 'chaser') this.enemies.push(makeChaser(this.rng, VIEW.w, plan.speedScale));
-        else if (type === 'spitter') this.enemies.push(makeSpitter(this.rng, VIEW.w, plan.speedScale));
-        else if (type === 'weaver') this.enemies.push(makeWeaver(this.rng, VIEW.w, plan.speedScale));
-        else if (type === 'maw') this.enemies.push(makeDrifter(this.rng, VIEW.w, plan.speedScale, true));
+        this.spawnOne(this.spawnQueue.shift());
       }
     }
     // Shard rain never stops — the harvest loop is the game's heartbeat.
@@ -267,6 +359,8 @@ export class Game {
           e.flash = 0.09;
           this.stats.hits += 1;
           burst(this.particles, b.x, b.y, '#ffffff', 3, 120, 0.25, 2);
+          // Boss hits shake the screen — every MAW hit lands heavy.
+          if (e.type === 'maw') this.shake = Math.min(14, this.shake + 1.5);
           if (e.hp <= 0) this.killEnemy(e);
           break;
         }
@@ -279,10 +373,13 @@ export class Game {
     const idx = this.enemies.indexOf(e);
     if (idx >= 0) this.enemies.splice(idx, 1);
     this.kills += 1;
+    this.streak += 1; // kill-streak counts up until the player takes a hit
     this.addScore(e.score, e.x, e.y, `+${e.score}`);
     const col = e.type === 'maw' ? COLORS.maw : e.type === 'chaser' ? COLORS.chaser : e.type === 'spitter' ? COLORS.spitter : e.type === 'weaver' ? COLORS.weaver : COLORS.drifter;
-    burst(this.particles, e.x, e.y, col, e.type === 'maw' ? 42 : 18, 300, 0.7, 4);
-    this.shake = Math.min(14, this.shake + (e.type === 'maw' ? 12 : 4));
+    // Iter-3: explosions are BIG — nearly double the particles, bigger shake.
+    burst(this.particles, e.x, e.y, col, e.type === 'maw' ? 70 : 34, 320, 0.8, 5);
+    if (e.type === 'maw') burst(this.particles, e.x, e.y, '#ffffff', 24, 380, 0.6, 4);
+    this.shake = Math.min(14, this.shake + (e.type === 'maw' ? 16 : 6));
     this.sfx.explosion();
     // A drifter splits into two small ones — the field never thins for free.
     if (e.type === 'drifter' && e.r > 26) {
@@ -299,19 +396,29 @@ export class Game {
         this.enemies.push(small);
       }
     }
-    // Drops: kills pay out power-ups often enough to matter.
+    // Drops: kills pay out power-ups often enough to matter (iter-3: more
+    // triple-shot drops) and shower extra shards, so every kill feeds the
+    // harvest loop instead of just clearing the field.
     const roll = this.rng();
     if (e.type === 'maw') {
       this.powerups.push(makePowerup(this.rng, e.x, e.y, 'life'));
       this.powerups.push(makePowerup(this.rng, e.x + 30, e.y, 'shield'));
-    } else if (roll < 0.16) {
+    } else if (roll < 0.22) {
       this.powerups.push(makePowerup(this.rng, e.x, e.y));
-    } else if (roll < 0.24) {
+    } else if (roll < 0.30) {
       this.shards.push(makeShard(this.rng, VIEW.w, VIEW.h, 'ember'));
       const s = this.shards[this.shards.length - 1];
       s.x = e.x;
       s.y = e.y;
       s.vy = 30;
+    } else if (roll < 0.6) {
+      for (let i = 0; i < 2; i++) {
+        const s = makeShard(this.rng, VIEW.w, VIEW.h, 'star');
+        s.x = e.x + range(this.rng, -20, 20);
+        s.y = e.y;
+        s.vy = 40;
+        this.shards.push(s);
+      }
     }
   }
 
@@ -353,19 +460,22 @@ export class Game {
           e.x += Math.sin(this.time * 1.3 + e.x) * 24 * dt;
           e.fireCd -= dt;
           if (e.fireCd <= 0 && p.alive) {
-            e.fireCd = range(this.rng, 1.6, 2.4);
+            // Iter-3: spitters shoot ~2x as often, and a third of the time
+            // they fan two orbs at once — the sky stays full of bullets.
+            e.fireCd = range(this.rng, 0.9, 1.5);
             this.orbs.push(makeOrb(e.x, e.y + e.r, p.x, p.y));
+            if (this.rng() < 0.35) this.orbs.push(makeOrb(e.x, e.y + e.r, p.x + 90, p.y - 40));
             this.sfx.shoot();
           }
         }
       }
       // Enemy touches the player: a clear reason for every death.
+      // Kill the enemy FIRST so its score lands before damagePlayer() — the
+      // game-over best-score save must count the kill that happened on the
+      // same frame (iter-2 bug: best saved 150 short of the final score).
       if (p.alive && p.invuln <= 0 && circleHit(e, p)) {
+        if (e.type !== 'maw') this.killEnemy(e);
         this.damagePlayer(e.x, e.y);
-        if (e.type !== 'maw') {
-          e.hp = 0;
-          this.killEnemy(e);
-        }
       }
     }
     this.enemies = this.enemies.filter((e) => e.hp > 0 && e.y < VIEW.h + 80 && e.x > -80 && e.x < VIEW.w + 80);
@@ -490,6 +600,7 @@ export class Game {
     this.lives -= 1;
     this.combo = 0;
     this.comboT = 0;
+    this.streak = 0; // a hit ends the kill-streak
     p.invuln = PLAYER.invulnTime;
     burst(this.particles, p.x, p.y, COLORS.ship, 30, 320, 0.8, 4);
     burst(this.particles, p.x, p.y, COLORS.danger, 16, 220, 0.6, 3);

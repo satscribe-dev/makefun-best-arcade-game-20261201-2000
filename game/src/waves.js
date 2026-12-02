@@ -8,11 +8,13 @@ export function waveName(n) {
 }
 
 // How many of each enemy a wave fields, and how fast the spawner drips them in.
+// Iter-3: the skies are CROWDED — wave 1 alone fields 11 drifters, spawns drip
+// 2-3x faster, and the first six arrive as one opening squad (see buildQueue).
 export function wavePlan(n) {
-  const drifters = 4 + n * 2;
-  const chasers = n >= 2 ? Math.floor(n / 2) + 1 : 0;
-  const spitters = n >= 3 ? Math.floor((n - 1) / 2) : 0;
-  const weavers = n >= 2 ? Math.floor(n / 2) + 1 : 0;
+  const drifters = 8 + n * 3;
+  const chasers = n >= 2 ? Math.floor(n / 2) + 2 : 0;
+  const spitters = n >= 3 ? Math.floor((n - 1) / 2) + 1 : 0;
+  const weavers = n >= 2 ? Math.floor(n / 2) + 2 : 0;
   const maw = n % 5 === 0 ? 1 : 0;
   return {
     n,
@@ -24,25 +26,32 @@ export function wavePlan(n) {
     weavers,
     maw,
     total: drifters + chasers + spitters + weavers + maw,
-    spawnInterval: Math.max(0.45, 1.15 - n * 0.07),
-    shardInterval: Math.max(0.5, 1.05 - n * 0.03),
+    spawnInterval: Math.max(0.28, 0.55 - n * 0.05),
+    shardInterval: Math.max(0.35, 0.7 - n * 0.03),
     speedScale: 1 + (n - 1) * 0.06,
     emberChance: Math.min(0.22, 0.06 + n * 0.015),
   };
 }
 
 // Build the spawn queue for a wave: a shuffled deck of enemy types, MAW last.
+// Opening squad: up to six drifters lead the wave, so it opens crowded instead
+// of trickling in one by one.
 export function buildQueue(plan, rng) {
-  const q = [];
-  for (let i = 0; i < plan.drifters; i++) q.push('drifter');
-  for (let i = 0; i < plan.chasers; i++) q.push('chaser');
-  for (let i = 0; i < plan.spitters; i++) q.push('spitter');
-  for (let i = 0; i < plan.weavers; i++) q.push('weaver');
+  const deck = [];
+  for (let i = 0; i < plan.drifters; i++) deck.push('drifter');
+  for (let i = 0; i < plan.chasers; i++) deck.push('chaser');
+  for (let i = 0; i < plan.spitters; i++) deck.push('spitter');
+  for (let i = 0; i < plan.weavers; i++) deck.push('weaver');
   // Fisher-Yates with the wave's own RNG.
-  for (let i = q.length - 1; i > 0; i--) {
+  for (let i = deck.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [q[i], q[j]] = [q[j], q[i]];
+    [deck[i], deck[j]] = [deck[j], deck[i]];
   }
+  const openers = [];
+  for (let i = deck.length - 1; i >= 0 && openers.length < 6; i--) {
+    if (deck[i] === 'drifter') openers.push(deck.splice(i, 1)[0]);
+  }
+  const q = [...openers, ...deck];
   for (let i = 0; i < plan.maw; i++) q.push('maw');
   return q;
 }

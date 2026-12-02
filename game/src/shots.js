@@ -6,9 +6,9 @@
 // Iter-2: the four shots are four DIFFERENT moments — menu, boss duel,
 // overdrive harvest, game over — not four crops of one fight.
 import { mulberry32 } from './random.js';
-import { VIEW } from './config.js';
+import { COLORS, VIEW } from './config.js';
 import {
-  makeChaser, makeDrifter, makeOrb, makePowerup, makeShard, makeSpitter, makeWeaver,
+  burst, makeChaser, makeDrifter, makeFloater, makeOrb, makePowerup, makeShard, makeSpitter, makeWeaver,
 } from './entities.js';
 import { wavePlan } from './waves.js';
 
@@ -107,14 +107,16 @@ export function setupShot(game, name) {
     game.player.x = 640;
     game.player.y = 590;
     game.player.angle = -Math.PI / 2;
-    scatterShards(game, 14, 60, 680);
-    scatterEnemies(game, 4, 1, 1, 1);
+    scatterShards(game, 18, 60, 680);
+    scatterEnemies(game, 6, 2, 1, 1);
     game.render();
     document.title = 'SHOT-READY';
     return;
   } else if (name === 'action') {
     // WAVE 5 BOSS DUEL, close range: the ship right under the MAW (12/26 HP),
     // boss bar across the HUD, triple shot + overdrive live, orbs inbound.
+    // Iter-3: the busiest frame — 10+ hostiles, 4 orbs, kill floaters and a
+    // fresh explosion burst frozen mid-blast.
     baseState(game, 202, 5, 28900, 2, 7);
     const p = game.player;
     p.x = 640; p.y = 520;
@@ -122,13 +124,15 @@ export function setupShot(game, name) {
     p.overdriveT = 6;
     game.collected = 214;
     game.kills = 61;
-    scatterShards(game, 10, 100, 420);
-    scatterEnemies(game, 3, 2, 1, 2);
+    scatterShards(game, 16, 100, 420);
+    scatterEnemies(game, 5, 3, 2, 3);
     const sp = makeSpitter(game.rng, VIEW.w, game.plan.speedScale);
     sp.x = 1050; sp.y = 160; sp.hoverY = 160;
     game.enemies.push(sp);
     game.orbs.push(makeOrb(1050, 180, 640, 500));
     game.orbs.push(makeOrb(980, 200, 660, 520));
+    game.orbs.push(makeOrb(220, 180, 620, 500));
+    game.orbs.push(makeOrb(300, 240, 700, 540));
     game.input.mouse.x = 640; game.input.mouse.y = 240;
     game.input.mouse.down = true;
     settle(game, 50);
@@ -140,12 +144,18 @@ export function setupShot(game, name) {
     game.enemies.push(maw);
     p.spreadT = 8;
     p.overdriveT = 6;
+    // Fresh kill evidence, staged after the settle so nothing has faded.
+    burst(game.particles, 420, 300, COLORS.drifter, 30, 320, 0.8, 5);
+    burst(game.particles, 860, 340, COLORS.chaser, 24, 300, 0.7, 5);
+    game.floaters.push(makeFloater(420, 280, '+100', COLORS.gold, 18));
+    game.floaters.push(makeFloater(860, 320, '+150', COLORS.gold, 18));
     game.bannerT = 0;
   } else if (name === 'power') {
-    // WAVE 6 OVERDRIVE HARVEST, bottom-right corner staging: combo x11,
+    // WAVE 6 OVERDRIVE HARVEST, bottom-right corner staging: combo x14,
     // magnet + shield + overdrive all live, shards streaming into the ship
     // from the right edge, weavers zigzagging in from the left.
-    baseState(game, 303, 6, 47100, 3, 11);
+    // Iter-3: denser — 26 shards, 13 hostiles, an extra TRIPLE SHOT pickup.
+    baseState(game, 303, 6, 47100, 3, 14);
     const p = game.player;
     p.x = 920; p.y = 560;
     p.shield = 6;
@@ -154,16 +164,17 @@ export function setupShot(game, name) {
     game.collected = 342;
     game.kills = 98;
     const rng = game.rng;
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 26; i++) {
       const s = makeShard(rng, VIEW.w, VIEW.h, rng() < 0.25 ? 'ember' : 'star');
       s.x = 980 + rng() * 260;
       s.y = 120 + rng() * 420;
       s.vy = 40 + rng() * 50;
       game.shards.push(s);
     }
-    scatterEnemies(game, 2, 1, 1, 4);
+    scatterEnemies(game, 4, 2, 2, 5);
     game.powerups.push(makePowerup(game.rng, 1080, 300, 'life'));
     game.powerups.push(makePowerup(game.rng, 1120, 200, 'overdrive'));
+    game.powerups.push(makePowerup(game.rng, 1010, 160, 'spread'));
     game.input.mouse.x = 300; game.input.mouse.y = 200;
     game.input.mouse.down = true;
     settle(game, 40);

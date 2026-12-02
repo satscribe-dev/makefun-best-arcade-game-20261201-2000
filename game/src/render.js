@@ -23,7 +23,7 @@ export class Renderer {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    for (let i = 0; i < 220; i++) {
+    for (let i = 0; i < 340; i++) {
       this.stars.push({
         x: rnd() * VIEW.w,
         y: rnd() * VIEW.h,
@@ -48,6 +48,7 @@ export class Renderer {
       ctx.translate((Math.random() - 0.5) * game.shake, (Math.random() - 0.5) * game.shake);
     }
     this.drawBackground(ctx, game, time);
+    this.drawDebris(ctx, game);
     this.drawShards(ctx, game);
     this.drawPowerups(ctx, game, time);
     this.drawEnemies(ctx, game);
@@ -57,6 +58,11 @@ export class Renderer {
     this.drawParticles(ctx, game);
     this.drawFloaters(ctx, game);
     ctx.restore();
+    // Combo tier-up flash: a brief gold wash over the whole frame.
+    if (game.flashT > 0) {
+      ctx.fillStyle = `rgba(255,215,106,${(game.flashT * 0.45).toFixed(3)})`;
+      ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+    }
     if (game.state === 'title') this.drawTitle(ctx, game, time);
     else if (game.state === 'over') this.drawGameOver(ctx, game, time);
     else this.drawHud(ctx, game, time);
@@ -118,6 +124,42 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
+  // Drifting rocks + meteor streaks — background life, no collision.
+  drawDebris(ctx, game) {
+    for (const d of game.debris || []) {
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.rotate(d.rot);
+      ctx.fillStyle = 'rgba(120,140,190,0.35)';
+      ctx.strokeStyle = 'rgba(170,190,235,0.30)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i < d.verts; i++) {
+        const a = (i / d.verts) * TAU;
+        const rr = d.r * (0.75 + 0.25 * Math.sin(d.seed * 40 + i * 2.7));
+        if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (const m of game.meteors || []) {
+      const a = Math.max(0, Math.min(1, m.life));
+      ctx.strokeStyle = `rgba(255,240,200,${a.toFixed(3)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(m.x, m.y);
+      ctx.lineTo(m.x - m.vx * 0.12, m.y - m.vy * 0.12);
+      ctx.stroke();
+      ctx.fillStyle = '#fff8e0';
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, 3.5, 0, TAU);
+      ctx.fill();
+    }
+  }
+
   // --- entities -----------------------------------------------------------
   drawShards(ctx, game) {
     for (const s of game.shards) {
@@ -137,6 +179,11 @@ export class Renderer {
       ctx.lineTo(-r * 0.7, 0);
       ctx.closePath();
       ctx.fill();
+      // HD crisper: a thin bright rim so shards read at a glance.
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
       ctx.globalAlpha = 1;
       ctx.fillStyle = '#fff8e0';
       ctx.beginPath();
@@ -198,7 +245,11 @@ export class Renderer {
         }
         ctx.closePath();
         ctx.fill();
+        // HD crisper: a thin rim light so rock edges read at a glance.
         ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(255,255,255,0.30)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
         ctx.fillStyle = 'rgba(8,10,34,0.85)';
         ctx.beginPath();
         ctx.arc(0, 0, e.r * 0.45, 0, TAU);
@@ -473,13 +524,16 @@ export class Renderer {
     ctx.fillStyle = COLORS.dim;
     ctx.font = FH(12);
     ctx.fillText(game.objective || '', 78, 56);
-    // Wave progress: enemies left to clear
+    // Wave progress: enemies left to clear — thicker bar + live count.
     const left = game.enemies.length + game.spawnQueue.length;
     const total = Math.max(1, game.waveTotal);
     ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.fillRect(22, 60, 150, 4);
+    ctx.fillRect(22, 60, 150, 6);
     ctx.fillStyle = COLORS.ship;
-    ctx.fillRect(22, 60, 150 * (1 - left / total), 4);
+    ctx.fillRect(22, 60, 150 * (1 - left / total), 6);
+    ctx.fillStyle = COLORS.text;
+    ctx.font = FH(12);
+    ctx.fillText(`${left} HOSTILES LEFT`, 182, 67);
 
     // SCORE — top-center
     ctx.textAlign = 'center';
@@ -523,6 +577,17 @@ export class Renderer {
     ctx.font = FH(12);
     ctx.fillText(`BEST  ${Math.max(game.best, Math.floor(game.score)).toLocaleString('en-US')}`, VIEW.w - 22, 60);
 
+    // Shield bar — under the lives row, only while a shield is live.
+    if (p.shield > 0) {
+      ctx.fillStyle = COLORS.powerShield;
+      ctx.font = FH(12);
+      ctx.fillText(`SHIELD ${Math.ceil(p.shield)}s`, VIEW.w - 22, 78);
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.fillRect(VIEW.w - 142, 84, 120, 6);
+      ctx.fillStyle = COLORS.powerShield;
+      ctx.fillRect(VIEW.w - 142, 84, 120 * Math.min(1, p.shield / 8), 6);
+    }
+
     // Counters row — shard + kill chips under the top bar
     ctx.textAlign = 'left';
     ctx.font = FH(14);
@@ -540,6 +605,24 @@ export class Renderer {
     ctx.fill();
     ctx.fillStyle = COLORS.chaser;
     ctx.fillText(killChip, 194, 94);
+    // Wave timer chip — how long this wave has been running.
+    const wmm = Math.floor((game.waveTime || 0) / 60);
+    const wss = Math.floor((game.waveTime || 0) % 60).toString().padStart(2, '0');
+    ctx.fillStyle = 'rgba(141,255,255,0.14)';
+    ctx.beginPath();
+    ctx.roundRect(322, 76, 120, 26, 8);
+    ctx.fill();
+    ctx.fillStyle = '#8affff';
+    ctx.fillText(`TIME ${wmm}:${wss}`, 334, 94);
+    // Kill-streak chip — only once the streak is worth showing.
+    if ((game.streak || 0) >= 5) {
+      ctx.fillStyle = 'rgba(255,122,61,0.20)';
+      ctx.beginPath();
+      ctx.roundRect(452, 76, 150, 26, 8);
+      ctx.fill();
+      ctx.fillStyle = '#ff9d5e';
+      ctx.fillText(`STREAK x${game.streak}`, 464, 94);
+    }
 
     // MAW boss bar — full-width, unmissable, when a boss is alive
     const maw = game.enemies.find((e) => e.type === 'maw');
@@ -590,6 +673,21 @@ export class Renderer {
       ctx.fillStyle = col;
       ctx.fillText(`${label}  ${t.toFixed(0)}s`, VIEW.w - 22, py);
       py -= 20;
+    }
+
+    // Objective tracker — bottom-center pill, always visible, translucent so
+    // it never hides the action underneath it.
+    if (game.objective) {
+      ctx.font = FH(13);
+      const label = `▸ OBJECTIVE: ${game.objective}`;
+      const w = ctx.measureText(label).width + 28;
+      ctx.fillStyle = 'rgba(5,8,26,0.55)';
+      ctx.beginPath();
+      ctx.roundRect(VIEW.w / 2 - w / 2, VIEW.h - 40, w, 26, 13);
+      ctx.fill();
+      ctx.fillStyle = COLORS.gold;
+      ctx.textAlign = 'center';
+      ctx.fillText(label, VIEW.w / 2, VIEW.h - 22);
     }
 
     // Wave banner

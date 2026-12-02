@@ -1,6 +1,9 @@
 // VOID HARVEST — keyboard + mouse state. One job: read the player's hands.
 // Movement: WASD or arrows. Aim: mouse. Fire: hold Space or mouse button.
 // Dash: Shift or right-click. P pause, M mute, R restart, Enter start.
+// Mouse maps to LOGICAL 1280x720 space — the canvas backing store is 2x
+// (HD supersampling), so canvas.width must never be the mapping target.
+import { VIEW } from './config.js';
 export class Input {
   constructor(canvas) {
     this.keys = new Set();
@@ -25,8 +28,8 @@ export class Input {
 
     canvas.addEventListener('mousemove', (e) => {
       const r = canvas.getBoundingClientRect();
-      this.mouse.x = ((e.clientX - r.left) / r.width) * canvas.width;
-      this.mouse.y = ((e.clientY - r.top) / r.height) * canvas.height;
+      this.mouse.x = ((e.clientX - r.left) / r.width) * VIEW.w;
+      this.mouse.y = ((e.clientY - r.top) / r.height) * VIEW.h;
     });
     canvas.addEventListener('mousedown', (e) => {
       if (e.button === 2) this.mouse.rightDown = true;
