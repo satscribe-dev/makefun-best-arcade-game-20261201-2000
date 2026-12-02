@@ -129,6 +129,15 @@ export class Game {
   // next wave. The next wave's mutation is rolled HERE so the shop can
   // preview it ("NEXT: WAVE 4 — SWIFT").
   openShop() {
+    // Iter-6: sweep uncollected field shards into the bank — shards the
+    // player already earned don't vanish when the depot opens. Bank-only
+    // (no score, no combo): the currency is preserved, the score is not
+    // inflated for shards never flown to.
+    for (const s of this.shards) {
+      this.collected += 1;
+      this.bank += 1;
+    }
+    this.shards.length = 0;
     this.state = 'shop';
     this.shopSel = 0;
     this.shopMouseDown = false;

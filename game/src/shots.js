@@ -179,18 +179,19 @@ export function setupShot(game, name) {
     // Iter-5: the wave banner stays up for the shot, mutation line included.
     game.bannerT = 1.5;
   } else if (name === 'power') {
-    // Iter-5: THE SUPPLY DEPOT — the shop itself is the shot. Wave 2
-    // cleared, 650 shards in the bank, RAPID FIRE + MAGNET COIL already
-    // owned, HEAVY ROUNDS selected, next wave previewed as SWIFT.
-    baseState(game, 303, 2, 47100, 3, 14);
-    game.plan = wavePlan(2);
+    // Iter-6: THE SUPPLY DEPOT on the FIRST visit — wave 1 cleared, 42
+    // shards in the bank, nothing owned yet, so all five tier-1 prices show
+    // (35/35/25/50/35) and four of them are affordable right away. MAGNET
+    // COIL (cheapest, 25) selected; next wave previewed as SWIFT.
+    baseState(game, 303, 1, 12400, 3, 6);
+    game.plan = wavePlan(1);
     game.objective = game.plan.objective;
     game.waveTotal = game.plan.total;
-    game.collected = 342;
-    game.kills = 98;
-    game.bank = 650;
-    game.upg = { fire: 1, dmg: 0, mag: 1, life: 0, dash: 0 };
-    game.shopSel = 1;
+    game.collected = 42;
+    game.kills = 11;
+    game.bank = 42;
+    game.upg = {};
+    game.shopSel = 2;
     game.nextMutation = MUTATIONS.swift;
     game.enemies = [];
     game.shards = [];

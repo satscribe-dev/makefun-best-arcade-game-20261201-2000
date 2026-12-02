@@ -134,27 +134,27 @@ export const SHOP_ITEMS = [
   {
     id: 'fire', name: 'RAPID FIRE', icon: '»', color: '#aefcff',
     desc: 'Fire rate +15% per level. More rounds downrange, faster.',
-    costs: [150, 300, 500], max: 3,
+    costs: [35, 300, 500], max: 3,
   },
   {
     id: 'dmg', name: 'HEAVY ROUNDS', icon: '✦', color: '#ff9d5e',
     desc: 'Bullet damage +1 per level. Drifters pop in one hit at level 2.',
-    costs: [150, 300, 500], max: 3,
+    costs: [35, 300, 500], max: 3,
   },
   {
     id: 'mag', name: 'MAGNET COIL', icon: '◉', color: '#ffe14d',
     desc: 'Pulls shards toward you always (+40% per level). No power-up needed.',
-    costs: [120, 250, 450], max: 3,
+    costs: [25, 250, 450], max: 3,
   },
   {
     id: 'life', name: 'EXTRA HULL', icon: '+', color: '#ff6b9d',
     desc: '+1 life right now, up to the 5-life cap. Survive one more hit.',
-    costs: [250, 450], max: 2,
+    costs: [50, 450], max: 2,
   },
   {
     id: 'dash', name: 'SWIFT DASH', icon: '»»', color: '#7dff5e',
     desc: 'Dash cooldown −25% per level. Dodge more, wait less.',
-    costs: [150, 300], max: 2,
+    costs: [35, 300], max: 2,
   },
 ];
 

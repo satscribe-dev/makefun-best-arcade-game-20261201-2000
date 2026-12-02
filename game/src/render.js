@@ -1029,6 +1029,12 @@ export class Renderer {
     void time;
     ctx.fillStyle = 'rgba(4,7,22,0.82)';
     ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+    // Iter-6: hide the HUD top bar (score/wave/lives) while the depot is
+    // open — the depot title used to sit on top of the score digits. The
+    // field below stays visible through the dim overlay; the shop shows its
+    // own bank + wave line, so nothing is lost.
+    ctx.fillStyle = 'rgba(4,7,22,1)';
+    ctx.fillRect(0, 0, VIEW.w, 64);
     // Top strip: gold rule + header.
     ctx.fillStyle = COLORS.gold;
     ctx.fillRect(0, 0, VIEW.w, 4);
