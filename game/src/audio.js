@@ -81,4 +81,14 @@ export class Sfx {
       setTimeout(() => this.blip(f, f, 0.12, 'sine', 0.8), i * 90),
     );
   }
+
+  // Pillar 4 Part 3: weapon evolution — a rising pitch-up arpeggio.
+  // Distinct from powerup() (two notes) and waveClear() (three major
+  // notes): five notes climbing, the last one the highest. The bomb
+  // itself reuses the existing explosion() — no new method needed there.
+  evolve() {
+    [523, 659, 784, 1047, 1319].forEach((f, i) =>
+      setTimeout(() => this.blip(f, f * 1.02, 0.16, 'triangle', 0.9), i * 90),
+    );
+  }
 }

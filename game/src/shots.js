@@ -108,6 +108,8 @@ export function setupShot(game, name) {
     game.player.x = 640;
     game.player.y = 590;
     game.player.angle = -Math.PI / 2;
+    // Staged skin: the NOVA dart (gold) — the sleekest silhouette at 2.6x.
+    game.skinIdx = 2;
     scatterShards(game, 18, 60, 680);
     scatterEnemies(game, 6, 2, 1, 1);
     game.render();
@@ -129,8 +131,11 @@ export function setupShot(game, name) {
     p.overdriveT = 6;
     game.collected = 214;
     game.kills = 61;
-    scatterShards(game, 16, 100, 420);
-    scatterEnemies(game, 9, 4, 3, 4);
+    // Bos 3 Dec 01:56 WIB: "musuhnya ss pas rame" — the action shot is
+    // staged at the busiest moment, so the field is packed: 30 scattered
+    // hostiles + the extra spitter + the MAW + the close-up trio = 35.
+    scatterShards(game, 24, 100, 420);
+    scatterEnemies(game, 14, 6, 4, 6);
     const sp = makeSpitter(game.rng, VIEW.w, game.plan.speedScale);
     sp.x = 1050; sp.y = 160; sp.hoverY = 160;
     game.enemies.push(sp);
@@ -138,7 +143,7 @@ export function setupShot(game, name) {
     game.orbs.push(makeOrb(980, 200, 660, 520));
     game.orbs.push(makeOrb(220, 180, 620, 500));
     game.orbs.push(makeOrb(300, 240, 700, 540));
-    game.input.mouse.x = 640; game.input.mouse.y = 400;
+    game.input.mouse.x = 900; game.input.mouse.y = 360;
     game.input.mouse.down = true;
     settle(game, 50);
     // Pillar 3: gravity pulls the ship toward the hole during the 50-frame
@@ -156,9 +161,14 @@ export function setupShot(game, name) {
     // otherwise kill it mid-sim and the boss duel would have no boss.
     // Iter-5: staged low (y=430) so the wave banner + mutation line up top
     // never cover the boss.
+    // Bos 3 Dec 02:33 WIB: "pesawat player sama boss jangan sedeket itu" —
+    // the old spot (640,430) was only 90px from the player, basically
+    // touching. Now the MAW sits up-right (960,340), ~370px from the ship,
+    // clear of the banner text (ends ~x865) and of the player.
     const maw = makeDrifter(game.rng, VIEW.w, game.plan.speedScale, true);
-    maw.x = 640; maw.y = 430;
+    maw.x = 960; maw.y = 340;
     maw.hp = 12;
+    maw.rot = 0; // eyes on top, mouth facing the camera, for the shot
     game.enemies.push(maw);
     p.spreadT = 8;
     p.overdriveT = 6;
@@ -182,6 +192,12 @@ export function setupShot(game, name) {
     game.enemies.push(s0);
     // Iter-5: the wave banner stays up for the shot, mutation line included.
     game.bannerT = 1.5;
+    // Staged for the camera: owned skills so the SKILLS panel shows filled
+    // pips + Lv (not all "—"), and the EMBER gunboat — the bulkiest, most
+    // distinct hull — so the bigger player ship reads at a glance. Set
+    // AFTER the settle so the sim runs exactly as before.
+    game.upg = { fire: 2, dmg: 1, mag: 3, life: 1, dash: 2 };
+    game.skinIdx = 1;
   } else if (name === 'power') {
     // Iter-6: THE SUPPLY DEPOT on the FIRST visit — wave 1 cleared, 42
     // shards in the bank, nothing owned yet, so all five tier-1 prices show
@@ -207,6 +223,9 @@ export function setupShot(game, name) {
     scatterShards(game, 12, 120, 560);
     game.state = 'shop';
     game.bannerT = 0;
+    // Staged skin: SPECTRE (stealth) — the frozen HUD's SKINS panel
+    // highlights it behind the depot overlay.
+    game.skinIdx = 3;
   } else if (name === 'over') {
     // Game over: final score, wave reached, full stat line incl. accuracy +
     // time survived. Iter-5: the run report lists the upgrades bought and
@@ -222,6 +241,7 @@ export function setupShot(game, name) {
     game.stats.hits = 431;
     game.runTime = 287;
     game.upg = { fire: 2, dmg: 1, mag: 1, life: 1, dash: 0 };
+    game.skinIdx = 1; // EMBER gunboat — the HUD life icons read as the bulky hull.
     game.mutationsSeen = 6;
     game.bank = 120;
     game.state = 'over';

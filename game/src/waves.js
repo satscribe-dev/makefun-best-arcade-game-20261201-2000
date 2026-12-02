@@ -29,6 +29,13 @@ export function wavePlan(n, mutation = null) {
   const chasers = n >= 2 ? Math.round((Math.floor(n / 2) + 2) * countMul) : 0;
   const spitters = n >= 3 ? Math.round((Math.floor((n - 1) / 2) + 1) * countMul) : 0;
   const weavers = n >= 2 ? Math.round((Math.floor(n / 2) + 2) * countMul) : 0;
+  // Pillar 4 Part 2: the new types join late, so waves 1-2 stay clean
+  // (the economy and the onboarding are unchanged). Bombers from wave 3,
+  // splitters and snipers from wave 4. Snipers are rarer — one is a
+  // zoning threat, three would be a firing squad.
+  const bombers = n >= 3 ? Math.round((Math.floor((n - 1) / 2) + 1) * countMul) : 0;
+  const splitters = n >= 4 ? Math.round((Math.floor((n - 2) / 2) + 1) * countMul) : 0;
+  const snipers = n >= 4 ? Math.round((Math.floor((n - 2) / 3) + 1) * countMul) : 0;
   const maw = n % 5 === 0 ? 1 : 0;
   return {
     n,
@@ -42,8 +49,11 @@ export function wavePlan(n, mutation = null) {
     chasers,
     spitters,
     weavers,
+    bombers,
+    splitters,
+    snipers,
     maw,
-    total: drifters + chasers + spitters + weavers + maw,
+    total: drifters + chasers + spitters + weavers + bombers + splitters + snipers + maw,
     spawnInterval: Math.max(0.28, 0.55 - n * 0.05),
     // RETUNE (final integration): rain was 0.7 - n*0.03 — wave 1's whole
     // shard supply (rain + kill drops) was ~15, below the 20 the cheapest
@@ -65,6 +75,12 @@ export function buildQueue(plan, rng) {
   for (let i = 0; i < plan.chasers; i++) deck.push('chaser');
   for (let i = 0; i < plan.spitters; i++) deck.push('spitter');
   for (let i = 0; i < plan.weavers; i++) deck.push('weaver');
+  // Pillar 4 Part 2: the new types join the shuffled deck (MAW still last).
+  // Minis are NOT queued — they only spawn from a splitter's death.
+  // The || 0 guards an old plan object that lacks the new counts.
+  for (let i = 0; i < (plan.bombers || 0); i++) deck.push('bomber');
+  for (let i = 0; i < (plan.splitters || 0); i++) deck.push('splitter');
+  for (let i = 0; i < (plan.snipers || 0); i++) deck.push('sniper');
   // Fisher-Yates with the wave's own RNG.
   for (let i = deck.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));

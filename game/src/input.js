@@ -78,4 +78,13 @@ export class Input {
   get dashing() {
     return this.down('shift') || this.mouse.rightDown;
   }
+
+  // Pillar 4 Part 3: the bomb (E or X, edge-press). wasPressed() is
+  // edge-triggered (cleared by endFrame), so holding E/X does nothing —
+  // one press, one bomb. No conflict with Space (beam) or Shift (dash),
+  // and neither key is used anywhere else. A getter, like firing/dashing
+  // — so the game reads it as input.bombPressed, no parens.
+  get bombPressed() {
+    return this.wasPressed('e') || this.wasPressed('x');
+  }
 }

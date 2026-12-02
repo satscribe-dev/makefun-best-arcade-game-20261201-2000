@@ -1,14 +1,13 @@
 // VOID HARVEST — the game itself. One job: rules, state, and the update loop.
 // States: title → playing → shop → playing → over. P pauses.
 import {
-  BRAVE_RADIUS, COLORS, COMBO_MAX, COMBO_WINDOW, GRAVITY, BEAM, MAX_LIVES,
-  PLAYER, SCORE, SHOP_ITEMS, SHOP_LAYOUT, VIEW,
+  BOMB, BOMBER, BRAVE_RADIUS, COLORS, COMBO_MAX, COMBO_WINDOW, GRAVITY, BEAM,
+  HUD_PANELS, MAX_LIVES, PLAYER, SCORE, SHIP_SCALE, SHOP_ITEMS, SHOP_LAYOUT, SKINS, SNIPER, VIEW,
 } from './config.js';
 import {
-  circleHit, clamp, createParticlePool, makeBlackHole, makeBullet, makeChaser,
-  makeDrifter, makeFloater, makeOrb, makePlayer, makePowerup, makeShard,
-  makeSpitter,
-  makeWeaver,
+  circleHit, clamp, createParticlePool, makeBlackHole, makeBomber, makeBullet,
+  makeChaser, makeDrifter, makeFloater, makeMiniSplitter, makeOrb, makePlayer,
+  makePowerup, makeShard, makeSniper, makeSplitter, makeSpitter, makeWeaver,
 } from './entities.js';
 import { buildQueue, rollMutation, waveName, wavePlan } from './waves.js';
 import { chance, liveRng, range } from './random.js';
@@ -39,10 +38,40 @@ export class Game {
     try {
       this.best = Number(window.localStorage.getItem('void-harvest-best') || 0) || 0;
     } catch { /* storage may be unavailable; best just stays 0 */ }
+    // Ship skin — a player preference, NOT run state, so it lives on the
+    // game (not in resetRun) and persists across runs via localStorage.
+    // cycleSkin() / selectSkin() are the only writers.
+    this.skinIdx = 0;
+    try {
+      const saved = Number(window.localStorage.getItem('void-harvest-skin') || 0) || 0;
+      if (saved >= 0 && saved < SKINS.length) this.skinIdx = saved;
+    } catch { /* storage may be unavailable; skin just stays VOID */ }
+    this.skinMouseDown = false;
+    this.skinPressActive = false;
     // Step 2: the particle pool is created ONCE here. resetRun() only
     // clears it — the 500 objects are never re-allocated per run.
     this.particles = createParticlePool(500);
     this.resetRun();
+  }
+
+  // Cycle to the next ship skin (V key or clicking the HUD skin panel
+  // outside a skin row). Cosmetic only — no stat change. Persists
+  // across runs.
+  cycleSkin() {
+    this.selectSkin((this.skinIdx + 1) % SKINS.length);
+  }
+
+  // Pick a skin directly (clicking its row in the HUD skin panel).
+  // Same persistence + floater + blip as cycleSkin; a no-op when the
+  // clicked row is already the current skin.
+  selectSkin(idx) {
+    if (idx === this.skinIdx) return;
+    this.skinIdx = idx;
+    try {
+      window.localStorage.setItem('void-harvest-skin', String(this.skinIdx));
+    } catch { /* storage may be unavailable; the skin still changes now */ }
+    this.floaters.push(makeFloater(VIEW.w / 2, VIEW.h - 120, `SKIN: ${SKINS[this.skinIdx].name}`, COLORS.gold, 16));
+    this.sfx.blip(660, 880, 0.08, 'sine', 0.5);
   }
 
   resetRun() {
@@ -92,8 +121,9 @@ export class Game {
     // stays independent). -1 = nothing hovered; 0-4 = card, 5 = CONTINUE.
     this.shopHover = -1;
     // Per-element scale, lerped toward 1.05 when hovered/selected, 1.0 else.
-    // Six slots: 5 cards + CONTINUE. Numbers, never objects — no allocation.
-    this.cardScale = [1, 1, 1, 1, 1, 1];
+    // Seven slots: 5 cards + CONTINUE + BOMB (row 6). Numbers, never
+    // objects — no allocation.
+    this.cardScale = [1, 1, 1, 1, 1, 1, 1];
     // Boss ghost bar: 1.0 = full. Lerps toward real HP at 2.0/s (full bar
     // catches up in 0.5s). Reset to 1 whenever no MAW is alive.
     this.bossGhost = 1;
@@ -128,12 +158,22 @@ export class Game {
     this.bank = 0; // spendable shards (collected minus spent)
     this.spent = 0;
     this.upg = { fire: 0, dmg: 0, mag: 0, life: 0, dash: 0 };
+    // Pillar 4 Part 3: the bomb (starts at 1, max 3) and the weapon
+    // evolution flag (once per run — set the first time both RAPID FIRE
+    // and HEAVY ROUNDS hit max).
+    this.bombs = 1;
+    this.weaponEvolved = false;
     this.mutation = null; // this wave's rolled mutation (null on wave 1)
     this.nextMutation = null; // rolled in the shop, previewed before the wave
-    this.shopSel = 0; // 0..4 = upgrade card, 5 = CONTINUE
+    this.shopSel = 0; // 0..4 = upgrade card, 5 = CONTINUE, 6 = BOMB
     this.shopMouseDown = false;
     this.mutationsSeen = 0;
     this.upgradesBought = []; // names, for the game-over run report
+    // Pillar 4 Part 2: enemies the bomber's blast kills. Collected during
+    // updateEnemies (never killEnemy() mid-iteration — it splices the
+    // array being iterated) and processed after the loop. Cleared every
+    // frame (length = 0 reuses the same array — no allocation).
+    this.chainKills = [];
   }
 
   start() {
@@ -146,6 +186,10 @@ export class Game {
 
   startWave(n, mutation = null) {
     this.wave = n;
+    // Pillar 4 Part 3: a bomb restocks on every wave clear. startWave is
+    // called for wave 1 too, so the n > 1 guard keeps the run starting
+    // at 1 bomb (not 2).
+    if (n > 1) this.bombs = Math.min(BOMB.max, this.bombs + 1);
     const plan = wavePlan(n, mutation);
     this.plan = plan;
     this.mutation = plan.mutation;
@@ -261,6 +305,11 @@ export class Game {
     else if (type === 'spitter') e = makeSpitter(this.rng, VIEW.w, plan.speedScale);
     else if (type === 'weaver') e = makeWeaver(this.rng, VIEW.w, plan.speedScale);
     else if (type === 'maw') e = makeDrifter(this.rng, VIEW.w, plan.speedScale, true);
+    // Pillar 4 Part 2: the new types. The sniper needs the height too
+    // (it spawns on the top/left/right edges).
+    else if (type === 'bomber') e = makeBomber(this.rng, VIEW.w, plan.speedScale);
+    else if (type === 'splitter') e = makeSplitter(this.rng, VIEW.w, plan.speedScale);
+    else if (type === 'sniper') e = makeSniper(this.rng, VIEW.w, VIEW.h, plan.speedScale);
     if (!e) return;
     // Iter-5: the wave mutation scales enemy HP for real (ARMORED = +60%).
     const hpMul = plan.hpMul || 1;
@@ -586,14 +635,43 @@ export class Game {
     // OVERDRIVE: ~2x fire rate and faster rounds. RAPID FIRE shop upgrade
     // stacks on top (fireRate() applies the upgrade multiplier).
     // Pillar 3: while the beam is on the gun is SILENT — the trade-off.
-    if (!p.isHarvesting && input.firing && p.fireCd <= 0) {
+    // A press that started on the HUD skin panel suppresses firing for
+    // as long as it is held (the press cycled the skin instead — set by
+    // handleKeys until mouse-up).
+    if (!p.isHarvesting && input.firing && !this.skinPressActive && p.fireCd <= 0) {
       p.fireCd = p.overdriveT > 0 ? this.fireRate() * 0.55 : this.fireRate();
       const bSpeed = p.overdriveT > 0 ? PLAYER.bulletSpeed * 1.35 : PLAYER.bulletSpeed;
-      const spread = p.spreadT > 0 ? [-0.16, 0, 0.16] : [0];
+      // Pillar 4 Part 3: the evolution check lives in the fire logic —
+      // the moment both RAPID FIRE and HEAVY ROUNDS are maxed, the
+      // weapon becomes the PLASMA SHOTGUN. Once per run (the flag).
+      // It triggers on the first shot after the second max is bought,
+      // so the banner and the jingle land exactly when the shotgun does.
+      if (!this.weaponEvolved && this.upg.fire >= 3 && this.upg.dmg >= 3) {
+        this.weaponEvolved = true;
+        this.floaters.push(makeFloater(VIEW.w / 2, 200, 'WEAPON EVOLVED: PLASMA SHOTGUN!', COLORS.plasma, 30));
+        this.particles.burst(p.x, p.y, COLORS.plasma, 30, 320, 0.8, 4);
+        this.addTrauma(0.4);
+        this.sfx.evolve();
+      }
+      // The PLASMA SHOTGUN replaces the Triple Shot spread (it IS the
+      // spread): 5 pellets at -15/-7.5/0/+7.5/+15 degrees. Each pellet
+      // does 75% of a maxed heavy round (4 -> 3), but 5 x 3 = 15 total
+      // vs 4 — massive DPS. The Triple Shot power-up is ignored once
+      // evolved (the shotgun outclasses it).
+      const spread = this.weaponEvolved
+        ? [-0.2618, -0.1309, 0, 0.1309, 0.2618]
+        : p.spreadT > 0 ? [-0.16, 0, 0.16] : [0];
       for (const off of spread) {
-        const bx = p.x + Math.cos(p.angle) * (p.r + 8);
-        const by = p.y + Math.sin(p.angle) * (p.r + 8);
-        this.bullets.push(makeBullet(bx, by, p.angle + off, bSpeed));
+        // Bullets spawn from the visual nose tip (skin nose x SHIP_SCALE)
+        // — the same point the muzzle flash draws from, so a shot never
+        // appears to come out of the middle of the hull.
+        const nose = SKINS[this.skinIdx].nose * SHIP_SCALE;
+        const bx = p.x + Math.cos(p.angle) * nose;
+        const by = p.y + Math.sin(p.angle) * nose;
+        const b = makeBullet(bx, by, p.angle + off, bSpeed);
+        b.dmg = this.bulletDamage() * (this.weaponEvolved ? 0.75 : 1);
+        b.shotgun = this.weaponEvolved;
+        this.bullets.push(b);
       }
       this.stats.shots += spread.length;
       // Step 1+2: every shot thumps the camera a touch and lights the muzzle.
@@ -653,7 +731,7 @@ export class Game {
         if (e.hp <= 0) continue;
         if (circleHit(b, e)) {
           b.life = 0;
-          e.hp -= this.bulletDamage();
+          e.hp -= b.dmg || this.bulletDamage();
           e.flash = 0.09;
           this.stats.hits += 1;
           this.particles.burst(b.x, b.y, '#ffffff', 3, 120, 0.25, 2);
@@ -673,7 +751,7 @@ export class Game {
     this.kills += 1;
     this.streak += 1; // kill-streak counts up until the player takes a hit
     this.addScore(e.score, e.x, e.y, `+${e.score}`);
-    const col = e.type === 'maw' ? COLORS.maw : e.type === 'chaser' ? COLORS.chaser : e.type === 'spitter' ? COLORS.spitter : e.type === 'weaver' ? COLORS.weaver : COLORS.drifter;
+    const col = e.type === 'maw' ? COLORS.maw : e.type === 'chaser' ? COLORS.chaser : e.type === 'spitter' ? COLORS.spitter : e.type === 'weaver' ? COLORS.weaver : e.type === 'bomber' ? COLORS.bomber : e.type === 'splitter' ? COLORS.splitter : e.type === 'mini' ? COLORS.mini : e.type === 'sniper' ? COLORS.sniper : COLORS.drifter;
     // Iter-3: explosions are BIG — nearly double the particles, bigger shake.
     this.particles.burst(e.x, e.y, col, e.type === 'maw' ? 70 : 34, 320, 0.8, 5);
     if (e.type === 'maw') this.particles.burst(e.x, e.y, '#ffffff', 24, 380, 0.6, 4);
@@ -695,6 +773,17 @@ export class Game {
         small.vy = range(this.rng, 40, 110);
         small.score = 50;
         this.enemies.push(small);
+      }
+    }
+    // Pillar 4 Part 2: a splitter dies into TWO minis at its location.
+    // They burst outward so they don't stack on top of each other. Minis
+    // do NOT split further (no recursion — the field thins eventually).
+    if (e.type === 'splitter') {
+      for (let i = 0; i < 2; i++) {
+        const mini = makeMiniSplitter(this.rng, e.x + (i === 0 ? -16 : 16), e.y, this.plan.speedScale);
+        mini.vx = (i === 0 ? -1 : 1) * range(this.rng, 100, 170);
+        mini.vy = range(this.rng, 30, 90);
+        this.enemies.push(mini);
       }
     }
     // Drops: kills pay out power-ups often enough to matter (iter-3: more
@@ -734,6 +823,87 @@ export class Game {
         this.shards.push(s);
       }
     }
+  }
+
+  // --- Pillar 4 Part 2: bomber detonation -----------------------------------
+  // The blast is an AoE, not a death: the bomber itself scores NOTHING
+  // (it killed itself — no killEnemy() call for it). The player takes 1
+  // life if inside 120px and not invulnerable; OTHER enemies take 3
+  // damage (kills a drifter/chaser/weaver/mini, wounds a spitter/splitter).
+  // Chain kills are collected, not executed here — killEnemy() splices
+  // this.enemies, and explodeBomber() runs mid-iteration.
+  explodeBomber(e) {
+    e.hp = 0; // the filter drops it; no score, no drops for the bomber
+    const p = this.player;
+    // 40-particle burst from the pool (the "massive explosion" the spec
+    // asks for) + heavy trauma + a white flash core.
+    this.particles.burst(e.x, e.y, COLORS.bomber, 40, 380, 0.9, 5);
+    this.particles.burst(e.x, e.y, '#ffffff', 12, 300, 0.5, 4);
+    this.addTrauma(0.6);
+    this.sfx.explosion();
+    // The player: 1 life if inside the blast and not invulnerable.
+    const dp = Math.hypot(p.x - e.x, p.y - e.y);
+    if (p.alive && p.invuln <= 0 && dp < BOMBER.radius + p.r) {
+      this.damagePlayer(e.x, e.y);
+    }
+    // Other enemies: 3 damage in the blast radius. A kill here is a
+    // CHAIN kill — collected for after the loop, never executed inline.
+    for (const o of this.enemies) {
+      if (o === e || o.hp <= 0) continue;
+      const d = Math.hypot(o.x - e.x, o.y - e.y);
+      if (d < BOMBER.radius + o.r) {
+        o.hp -= BOMBER.damage;
+        o.flash = 0.09;
+        if (o.hp <= 0) this.chainKills.push(o);
+      }
+    }
+  }
+
+  // --- Pillar 4 Part 3: the active bomb -------------------------------------
+  // The panic button. Consumes 1 bomb: clears every enemy bullet on
+  // screen, deals 10 damage to every enemy (kills most, wounds the MAW),
+  // full trauma + hit stop + full-screen flash + a particle ring + the
+  // explosion SFX. The dead are collected into chainKills (the Part 2
+  // array, reused — no allocation) and processed right here. useBomb
+  // runs from handleKeys, not mid-iteration, so processing inline is
+  // safe — but the array is still reused, never a fresh one.
+  useBomb() {
+    if (this.bombs <= 0 || this.state !== 'playing') return;
+    this.bombs -= 1;
+    this.orbs.length = 0; // every enemy bullet, sniper bolts included
+    for (const e of this.enemies) {
+      e.hp -= BOMB.damage;
+      e.flash = 0.15;
+      if (e.hp <= 0) this.chainKills.push(e);
+    }
+    for (const dead of this.chainKills) {
+      if (this.enemies.includes(dead)) this.killEnemy(dead);
+    }
+    this.chainKills.length = 0;
+    this.addTrauma(1.0);
+    this.addHitStop(0.08);
+    this.flashT = 0.3; // full-screen flash — the existing gold wash
+    // (the combo tier-up flash), reused, not a second flash system.
+    const p = this.player;
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      this.particles.spawnDirected(p.x, p.y, Math.cos(a) * 520, Math.sin(a) * 520, '#ffffff', 0.7, 4);
+    }
+    this.particles.burst(p.x, p.y, COLORS.overdrive, 24, 300, 0.6, 4);
+    this.sfx.explosion();
+    this.floaters.push(makeFloater(p.x, p.y - 40, 'BOMB!', COLORS.overdrive, 24));
+  }
+
+  // Pillar 4 Part 3: buy a bomb in the depot. 30 shards, max 3 carried.
+  // Returns false when it cannot buy (maxed or broke) so the caller can
+  // play the error blip — same contract as buyUpgrade.
+  buyBomb() {
+    if (this.bombs >= BOMB.max) return false;
+    if (this.bank < BOMB.cost) return false;
+    this.bank -= BOMB.cost;
+    this.bombs += 1;
+    this.sfx.powerup();
+    return true;
   }
 
   updateEnemies(dt) {
@@ -782,13 +952,98 @@ export class Game {
             this.sfx.shoot();
           }
         }
+      } else if (e.type === 'bomber') {
+        // Pillar 4 Part 2: fast, erratic chase — a sine wobble across the
+        // chase direction, so it never flies a straight line at the player.
+        // Once armed (fuse >= 0) it STOPS dead: the 1.0s flash is the
+        // warning, and the fuse burns down regardless of where the player
+        // goes. Shooting it dead while armed defuses it (no explosion).
+        // The arming visual is driven by e.fuse in drawBomber — no flash
+        // flag here, or the white hit-flash would fight the red pulse.
+        if (e.fuse >= 0) {
+          e.vx = 0; e.vy = 0;
+          e.fuse -= dt;
+          if (e.fuse <= 0) this.explodeBomber(e);
+        } else {
+          const dx = p.x - e.x, dy = p.y - e.y;
+          const d = Math.hypot(dx, dy) || 1;
+          e.vx += (dx / d) * e.speed * dt * 2.2;
+          e.vy += (dy / d) * e.speed * dt * 2.2;
+          // Perpendicular wobble: amplitude 120 px/s^2 across the chase line.
+          const wob = Math.sin(this.time * 5 + e.wob) * 120;
+          e.vx += (-dy / d) * wob * dt;
+          e.vy += (dx / d) * wob * dt;
+          const sp = Math.hypot(e.vx, e.vy);
+          const max = e.speed * 1.15;
+          if (sp > max) { e.vx = (e.vx / sp) * max; e.vy = (e.vy / sp) * max; }
+          e.x += e.vx * dt;
+          e.y += e.vy * dt;
+          // Arm: within 150px of a living player, the fuse lights.
+          if (p.alive && d < BOMBER.trigger) e.fuse = BOMBER.fuse;
+        }
+      } else if (e.type === 'splitter') {
+        // Slow, steady crawl at the player. No wobble, no tricks — it is
+        // a wall that walks at you, and the threat is what it becomes.
+        const dx = p.x - e.x, dy = p.y - e.y;
+        const d = Math.hypot(dx, dy) || 1;
+        e.vx += (dx / d) * e.speed * dt * 2.2;
+        e.vy += (dy / d) * e.speed * dt * 2.2;
+        const sp = Math.hypot(e.vx, e.vy);
+        const max = e.speed * 1.15;
+        if (sp > max) { e.vx = (e.vx / sp) * max; e.vy = (e.vy / sp) * max; }
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+      } else if (e.type === 'mini') {
+        // The splitter's children: same pursuit as a chaser, faster.
+        const dx = p.x - e.x, dy = p.y - e.y;
+        const d = Math.hypot(dx, dy) || 1;
+        e.vx += (dx / d) * e.speed * dt * 2.2;
+        e.vy += (dy / d) * e.speed * dt * 2.2;
+        const sp = Math.hypot(e.vx, e.vy);
+        const max = e.speed * 1.15;
+        if (sp > max) { e.vx = (e.vx / sp) * max; e.vy = (e.vy / sp) * max; }
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+      } else if (e.type === 'sniper') {
+        // Anchored: it does not move. The state machine runs here.
+        // Charge 1.5s (laser tracks the player) -> fire -> cooldown 2.5s.
+        e.stateT -= dt;
+        if (e.state === 'charge') {
+          // The laser sight follows the player's CURRENT position — the
+          // only counter is to keep moving, because the aim is live.
+          e.aimX = p.x; e.aimY = p.y;
+          if (e.stateT <= 0 && p.alive) {
+            // FIRE: a very fast bolt along the aim line. It is an orb
+            // (so gravity bends it and the existing collision applies),
+            // flagged sniper so the renderer draws a red streak, not a
+            // plasma ball. Speed 900: ~1.4s across the arena.
+            const bolt = makeOrb(e.x, e.y, e.aimX, e.aimY, SNIPER.boltSpeed);
+            bolt.sniper = true;
+            bolt.r = 5;
+            this.orbs.push(bolt);
+            e.flash = 0.15; // muzzle flash
+            this.sfx.shoot();
+            e.state = 'cooldown';
+            e.stateT = SNIPER.cooldown;
+          } else if (e.stateT <= 0) {
+            // Player dead mid-charge: just re-charge, don't fire at a ghost.
+            e.stateT = SNIPER.charge;
+          }
+        } else if (e.state === 'cooldown') {
+          if (e.stateT <= 0) {
+            e.state = 'charge';
+            e.stateT = SNIPER.charge;
+          }
+        }
       }
       // Pillar 3, Part 2: the hole pulls every enemy — and eats them.
       // Eaten silently: no score, no shards, no floater. The spitter at
-      // hover is exempt (it never moves), and the MAW is exempt from being
-      // EATEN (it still gets pulled — a slow boss spiral is the point).
-      if (e.type !== 'spitter') {
-        this.applyGravity(e, dt, GRAVITY.enemyMass);
+      // hover is exempt (it never moves), the SNIPER is exempt (anchored),
+      // and the MAW is exempt from being EATEN (it still gets pulled — a
+      // slow boss spiral is the point). Gravity uses the enemy's own mass
+      // (susceptibility) when it has one, else the default 0.35.
+      if (e.type !== 'spitter' && e.type !== 'sniper') {
+        this.applyGravity(e, dt, e.mass || GRAVITY.enemyMass);
         const dbh = Math.hypot(this.blackhole.x - e.x, this.blackhole.y - e.y);
         if (dbh < GRAVITY.horizonR + e.r && e.type !== 'maw') {
           e.hp = 0; // eaten: the filter below drops it, no payout
@@ -799,11 +1054,28 @@ export class Game {
       // Kill the enemy FIRST so its score lands before damagePlayer() — the
       // game-over best-score save must count the kill that happened on the
       // same frame (iter-2 bug: best saved 150 short of the final score).
-      if (p.alive && p.invuln <= 0 && circleHit(e, p)) {
-        if (e.type !== 'maw') this.killEnemy(e);
-        this.damagePlayer(e.x, e.y);
+      // e.hp > 0: a dead enemy (e.g. a bomber that just detonated) cannot
+      // touch the player — without this the blast would double-hit.
+      if (p.alive && p.invuln <= 0 && e.hp > 0 && circleHit(e, p)) {
+        // Pillar 4 Part 2: an ARMED bomber that touches the player
+        // detonates (AoE, no score) instead of dying for points.
+        if (e.type === 'bomber' && e.fuse >= 0) {
+          this.explodeBomber(e);
+        } else {
+          if (e.type !== 'maw') this.killEnemy(e);
+          this.damagePlayer(e.x, e.y);
+        }
       }
     }
+    // Pillar 4 Part 2: process the bomber's chain kills AFTER the loop.
+    // killEnemy() splices this.enemies, so calling it mid-iteration would
+    // corrupt the loop. These enemies were already reduced to hp <= 0 by
+    // the blast; killEnemy() awards their score and drops here. (A chain-
+    // killed splitter spawns its minis here too — after the loop, safe.)
+    for (const dead of this.chainKills) {
+      if (this.enemies.includes(dead)) this.killEnemy(dead);
+    }
+    this.chainKills.length = 0;
     this.enemies = this.enemies.filter((e) => e.hp > 0 && e.y < VIEW.h + 80 && e.x > -80 && e.x < VIEW.w + 80);
   }
 
@@ -1063,11 +1335,14 @@ export class Game {
       }
       const bx = VIEW.w / 2 - SHOP_LAYOUT.btnW / 2;
       if (mx >= bx && mx <= bx + SHOP_LAYOUT.btnW && my >= SHOP_LAYOUT.btnY && my <= SHOP_LAYOUT.btnY + SHOP_LAYOUT.btnH) hov = 5;
+      // Pillar 4 Part 3: the bomb pill (row 6).
+      const bombX = VIEW.w / 2 - SHOP_LAYOUT.bombW / 2;
+      if (mx >= bombX && mx <= bombX + SHOP_LAYOUT.bombW && my >= SHOP_LAYOUT.bombY && my <= SHOP_LAYOUT.bombY + SHOP_LAYOUT.bombH) hov = 6;
       // Sound ONLY on change — a blip every frame while hovering would
       // be a dentist's drill. Entering a card = one soft tick.
       if (hov !== this.shopHover && hov >= 0) this.sfx.blip(880, 1320, 0.06, 'sine', 0.35);
       this.shopHover = hov;
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 7; i++) {
         const target = (i === this.shopHover || i === this.shopSel) ? 1.05 : 1;
         // Lerp, don't snap: ~12/s approaches the target in ~0.15s, which
         // feels responsive without popping.
@@ -1118,13 +1393,16 @@ export class Game {
     } else if (this.state === 'shop') {
       // Iter-5 shop controls: W/S or arrows move the selection, Enter buys
       // (or continues on the CONTINUE row), 1-5 buy directly, C continues.
+      // Pillar 4 Part 3: 7 rows now (0..6) — the bomb pill is row 6.
       if (input.wasPressed('w') || input.wasPressed('arrowup')) {
-        this.shopSel = (this.shopSel + 5) % 6;
+        this.shopSel = (this.shopSel + 6) % 7;
       } else if (input.wasPressed('s') || input.wasPressed('arrowdown')) {
-        this.shopSel = (this.shopSel + 1) % 6;
+        this.shopSel = (this.shopSel + 1) % 7;
       }
       if (input.wasPressed('enter') || input.wasPressed(' ')) {
-        if (this.shopSel === 5) this.shopContinue();
+        if (this.shopSel === 6) {
+          if (!this.buyBomb()) this.sfx.blip(160, 120, 0.1, 'square', 0.6);
+        } else if (this.shopSel === 5) this.shopContinue();
         else if (!this.buyUpgrade(SHOP_ITEMS[this.shopSel].id)) this.sfx.blip(160, 120, 0.1, 'square', 0.6);
       }
       for (let i = 0; i < 5; i++) {
@@ -1134,6 +1412,12 @@ export class Game {
         }
       }
       if (input.wasPressed('c')) this.shopContinue();
+      // Pillar 4 Part 3: B buys a bomb direct (and selects the pill, so
+      // the hover state matches what the player just did).
+      if (input.wasPressed('b')) {
+        this.shopSel = 6;
+        if (!this.buyBomb()) this.sfx.blip(160, 120, 0.1, 'square', 0.6);
+      }
       // Mouse click on a card buys it; click on CONTINUE starts the wave.
       const clicked = input.mouse.down && !this.shopMouseDown;
       this.shopMouseDown = input.mouse.down;
@@ -1151,11 +1435,49 @@ export class Game {
         if (mx >= bx && mx <= bx + SHOP_LAYOUT.btnW && my >= SHOP_LAYOUT.btnY && my <= SHOP_LAYOUT.btnY + SHOP_LAYOUT.btnH) {
           this.shopContinue();
         }
+        // Pillar 4 Part 3: click the bomb pill buys a bomb.
+        const bombX = VIEW.w / 2 - SHOP_LAYOUT.bombW / 2;
+        if (mx >= bombX && mx <= bombX + SHOP_LAYOUT.bombW && my >= SHOP_LAYOUT.bombY && my <= SHOP_LAYOUT.bombY + SHOP_LAYOUT.bombH) {
+          this.shopSel = 6;
+          if (!this.buyBomb()) this.sfx.blip(160, 120, 0.1, 'square', 0.6);
+        }
       }
     } else if (this.state === 'playing' && input.wasPressed('p')) {
       this.state = 'paused';
     } else if (this.state === 'paused' && input.wasPressed('p')) {
       this.state = 'playing';
+    }
+    // Pillar 4 Part 3: the bomb (E or X, edge-press). 'playing' only —
+    // never in the shop, title, pause, or game over. input.bombPressed
+    // is a getter (like firing/dashing), so no parens.
+    if (this.state === 'playing' && input.bombPressed) this.useBomb();
+    // Ship skin — V cycles, or click the skin panel in the HUD (right
+    // side). 'playing' only. Clicking a skin ROW picks that skin
+    // directly; clicking anywhere else on the panel cycles. A press that
+    // STARTS on the panel must NOT fire the gun for as long as it is
+    // held, so it sets skinPressActive until mouse-up; updatePlayer's
+    // fire check reads it.
+    if (this.state === 'playing') {
+      if (input.wasPressed('v')) this.cycleSkin();
+      const skinClicked = input.mouse.down && !this.skinMouseDown;
+      this.skinMouseDown = input.mouse.down;
+      if (!input.mouse.down) this.skinPressActive = false;
+      if (skinClicked) {
+        const sp = HUD_PANELS.skin;
+        const mx = input.mouse.x;
+        const my = input.mouse.y;
+        if (mx >= sp.x && mx <= sp.x + sp.w && my >= sp.y && my <= sp.y + sp.h) {
+          // Which row, if any? Rows start at sp.y + sp.rowsY, each
+          // sp.rowH tall, one per skin — the same numbers the renderer
+          // draws, so a click on a row always lands on that skin.
+          const row = Math.floor((my - sp.y - sp.rowsY) / sp.rowH);
+          if (row >= 0 && row < SKINS.length) this.selectSkin(row);
+          else this.cycleSkin();
+          this.skinPressActive = true;
+        }
+      }
+    } else {
+      this.skinMouseDown = input.mouse.down;
     }
     if (input.wasPressed('m')) {
       const muted = this.sfx.toggleMute();

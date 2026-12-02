@@ -1,6 +1,6 @@
 // VOID HARVEST — entity factories. One job: build the things that fly.
 // Plain objects only; the Game class owns all update/collision logic.
-import { COLORS, GRAVITY } from './config.js';
+import { COLORS, GRAVITY, SNIPER } from './config.js';
 import { intRange, pick, range } from './random.js';
 
 // --- player ---------------------------------------------------------------
@@ -130,6 +130,89 @@ export function makeSpitter(rng, w, speedScale) {
   };
 }
 
+// --- Pillar 4 Part 2: new enemies ------------------------------------------
+// Mass is gravity SUSCEPTIBILITY in this engine (applyGravity scales the
+// pull by it): a HIGHER mass means the hole drags it harder. So the
+// "light" Bomber gets a high mass (0.6) and the "heavy" Splitter a low
+// one (0.18). Do not "fix" this backwards.
+export function makeBomber(rng, w, speedScale) {
+  return {
+    kind: 'enemy', type: 'bomber',
+    x: range(rng, 60, w - 60), y: -40,
+    vx: 0, vy: range(rng, 60, 100) * speedScale,
+    r: 15,
+    hp: 2, maxHp: 2,
+    rot: 0, vr: 0,
+    speed: range(rng, 180, 240) * speedScale, // fast chase
+    wob: rng() * Math.PI * 2, // wobble phase (sine drift)
+    fuse: -1, // -1 = not armed; >= 0 = arming countdown (seconds left)
+    mass: 0.6, // "light" — the hole yanks it hard
+    seed: rng(),
+    flash: 0,
+    score: 175,
+  };
+}
+
+export function makeSplitter(rng, w, speedScale) {
+  return {
+    kind: 'enemy', type: 'splitter',
+    x: range(rng, 80, w - 80), y: -40,
+    vx: 0, vy: range(rng, 40, 60) * speedScale,
+    r: 24, // big, tanky
+    hp: 8, maxHp: 8,
+    rot: 0, vr: 0,
+    speed: range(rng, 50, 70) * speedScale, // slow crawl
+    mass: 0.18, // "heavy" — the hole barely moves it
+    seed: rng(),
+    flash: 0,
+    score: 250,
+  };
+}
+
+// Minis are NOT wave-spawned — killEnemy() creates them at the splitter's
+// location. Takes (x, y) directly, not a spawn position.
+export function makeMiniSplitter(rng, x, y, speedScale) {
+  return {
+    kind: 'enemy', type: 'mini',
+    x, y,
+    vx: 0, vy: 0,
+    r: 11, // half the big one's size
+    hp: 2, maxHp: 2,
+    rot: 0, vr: 0,
+    speed: range(rng, 140, 190) * speedScale, // 1.5x the big one's speed
+    mass: 0.55, // "light" — the hole drags the minis hard
+    seed: rng(),
+    flash: 0,
+    score: 75,
+  };
+}
+
+export function makeSniper(rng, w, h, speedScale) {
+  // Spawns on an edge — top, left, or right. Never the bottom (that is
+  // where the player spawns). It locks that position: it does not drift,
+  // and the hole does not move it (anchored — see updateEnemies).
+  const edge = Math.floor(rng() * 3); // 0 top, 1 left, 2 right
+  let x, y;
+  if (edge === 0) { x = range(rng, 80, w - 80); y = 60; }
+  else if (edge === 1) { x = 40; y = range(rng, 120, h - 200); }
+  else { x = w - 40; y = range(rng, 120, h - 200); }
+  return {
+    kind: 'enemy', type: 'sniper',
+    x, y,
+    vx: 0, vy: 0,
+    r: 14,
+    hp: 3, maxHp: 3,
+    rot: 0, vr: 0,
+    state: 'charge', // 'charge' -> fire -> 'cooldown' -> 'charge'
+    stateT: SNIPER.charge, // seconds left in the current state
+    aimX: x, aimY: y, // laser target (tracks the player while charging)
+    mass: 0.05, // anchored — effectively no gravity (also exempted in updateEnemies)
+    seed: rng(),
+    flash: 0,
+    score: 225,
+  };
+}
+
 export function makeOrb(x, y, tx, ty, speed = 230) {
   const dx = tx - x;
   const dy = ty - y;
@@ -152,6 +235,10 @@ export function makeBullet(x, y, angle, speed = 760) {
     vy: Math.sin(angle) * speed,
     r: 5,
     life: 1.1,
+    dmg: 1, // Pillar 4 Part 3: damage multiplier, set at fire time by
+    // updatePlayer (a normal bullet = bulletDamage(), a shotgun pellet =
+    // bulletDamage() * 0.75). Defaults to 1 so a bare makeBullet is safe.
+    shotgun: false, // Pillar 4 Part 3: true for a PLASMA SHOTGUN pellet
   };
 }
 

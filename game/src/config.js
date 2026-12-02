@@ -7,7 +7,7 @@ export const COLORS = {
   bg1: '#0a1030',
   nebulaA: '#1b2a6b',
   nebulaB: '#4b1160',
-  grid: 'rgba(90,140,255,0.07)',
+  grid: 'rgba(90,140,255,0.03)',
   ship: '#35f0ff',
   shipCore: '#e8feff',
   bullet: '#aefcff',
@@ -18,12 +18,17 @@ export const COLORS = {
   spitter: '#c86bff',
   maw: '#ff2e63',
   orb: '#ff9df5',
+  plasma: '#e066ff', // Pillar 4 Part 3: the evolved shotgun's purple-pink
   powerSpread: '#7dff5e',
   powerShield: '#4da6ff',
   powerMagnet: '#ffe14d',
   powerSlow: '#8affff',
   powerLife: '#ff6b9d',
   weaver: '#7dffb0',
+  bomber: '#ff4d00', // vivid orange-red — a bomb, not a ship
+  splitter: '#9d6bff', // violet-blue tank (distinct from spitter purple)
+  mini: '#c9a6ff', // pale violet — the splitter's children
+  sniper: '#ff1a4d', // crimson — the zoner, distinct from MAW red
   overdrive: '#ff9d2e',
   text: '#eaf6ff',
   dim: '#8fa8d8',
@@ -76,6 +81,20 @@ export const GRAVITY = {
   shardMass: 0.35,
   beamBonus: 1.5, // beamed shards pay 1.5x — the risk premium
 };
+
+// --- Pillar 4 Part 2: new-enemy tuning --------------------------------------
+// BOMBER: fuse 1.0s once armed, blast radius 120px, 3 damage to other
+// enemies (kills a drifter/chaser/weaver/mini, wounds a spitter/splitter).
+// SNIPER: 1.5s charge (laser sight), instant fire, 2.5s cooldown, bolt
+// speed 900 px/s (crosses the arena in ~1.4s — dodgeable, but only by
+// moving, which is the point).
+export const BOMBER = { fuse: 1.0, radius: 120, damage: 3, trigger: 150 };
+export const SNIPER = { charge: 1.5, cooldown: 2.5, boltSpeed: 900 };
+
+// --- Pillar 4 Part 3: the active bomb ----------------------------------------
+// cost 30 shards in the depot, max 3 carried, 10 damage to every enemy on
+// screen (kills most, wounds the MAW's 26 HP).
+export const BOMB = { cost: 30, max: 3, damage: 10 };
 export const BEAM = {
   radius: 400, // shards within this radius are pulled while the beam is on
   pullSpeed: 620, // px/s toward the ship — faster than the magnet (420)
@@ -87,6 +106,10 @@ export const SCORE = {
   drifter: 100,
   chaser: 150,
   spitter: 200,
+  bomber: 175,
+  splitter: 250,
+  mini: 75,
+  sniper: 225,
   maw: 1000,
   waveBonus: 250,
   braveBonus: 100, // collecting a shard within BRAVE_RADIUS of a live enemy
@@ -198,4 +221,40 @@ export const SHOP_ITEMS = [
 export const SHOP_LAYOUT = {
   x0: 68, cardW: 216, cardH: 300, gap: 16, y: 168,
   btnW: 340, btnH: 54, btnY: 508,
+  bombW: 340, bombH: 40, bombY: 630, // Pillar 4 Part 3: the bomb pill
+};
+
+// Ship skins — cosmetic only, never affect stats. The player cycles them
+// with V or by clicking the skin panel in the HUD. The default (VOID) is
+// the original cyan ship. drawShipIcon reads these fields.
+// Player ship visual scale — the ship is drawn bigger than its hitbox
+// (p.r = 14) so it reads at a glance. The hitbox stays 14 (gameplay);
+// the muzzle, bullet spawn, aura and shield rings all follow the visual
+// nose / scaled radius, so nothing spawns from inside the hull.
+export const SHIP_SCALE = 1.25;
+export const SKINS = [
+  // `shape` is the hull silhouette — each skin is a DIFFERENT ship, not
+  // just a recolor. interceptor = needle/delta (the original), gunboat =
+  // bulky armored, dart = long thin needle, stealth = angular swept-forward.
+  // `nose` is the nose-tip x in local coords (the muzzle / bullet origin).
+  { id: 'void', name: 'VOID', shape: 'interceptor', nose: 27, hull: '#35f0ff', hullDark: '#0e7d99', hullLight: '#8ff8ff', core: '#e8feff', flame: '#ffb13d', flameGlow: '#ff7a3d', flameGlowRgba: 'rgba(255,122,61,0.35)', accent: '#35f0ff' },
+  { id: 'ember', name: 'EMBER', shape: 'gunboat', nose: 22, hull: '#ff7a3d', hullDark: '#7a1e05', hullLight: '#ffc46b', core: '#fff3e0', flame: '#35f0ff', flameGlow: '#0e7d99', flameGlowRgba: 'rgba(53,240,255,0.35)', accent: '#ff7a3d' },
+  { id: 'nova', name: 'NOVA', shape: 'dart', nose: 32, hull: '#ffd76a', hullDark: '#7a5c05', hullLight: '#fff3b0', core: '#fffbe0', flame: '#ff5d73', flameGlow: '#ff2e63', flameGlowRgba: 'rgba(255,93,115,0.35)', accent: '#ffd76a' },
+  { id: 'spectre', name: 'SPECTRE', shape: 'stealth', nose: 26, hull: '#c86bff', hullDark: '#3d0a5c', hullLight: '#e0b3ff', core: '#f5e8ff', flame: '#7dffb0', flameGlow: '#1e9e5b', flameGlowRgba: 'rgba(125,255,176,0.35)', accent: '#c86bff' },
+];
+
+// HUD side panels (in-game only) — shared by the renderer (draw) and the
+// game (skin click hit-testing) so the two can never drift apart.
+// x aligns with the header margins (22 / VIEW.w-22); y clears the chips
+// row (which ends at y=102) with a 10px gap.
+// Skin panel: big preview of the current ship on top, then one row per
+// skin (icon + name) — click a row to pick that skin directly. rowsY is
+// the offset of the first row from the panel top, rowH the row height.
+// HUD side panels — bottom corners (Bos 3 Dec 01:56 WIB: "taruh pojok
+// bawah kanan kiri"). Skills bottom-left, skins bottom-right; both sit
+// 22px off the edges, anchored to the bottom so the top stays clean.
+// The dash bar + active power-up timers stack directly above their panel.
+export const HUD_PANELS = {
+  skills: { x: 22, y: VIEW.h - 22 - 142, w: 160, h: 142 },
+  skin: { x: VIEW.w - 22 - 168, y: VIEW.h - 22 - 232, w: 168, h: 232, rowsY: 118, rowH: 24 },
 };
