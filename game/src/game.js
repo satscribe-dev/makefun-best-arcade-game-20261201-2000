@@ -1,0 +1,542 @@
+// VOID HARVEST — the game itself. One job: rules, state, and the update loop.
+// States: title → playing → (wave clear intermission) → over. P pauses.
+import {
+  BRAVE_RADIUS, COLORS, COMBO_MAX, COMBO_WINDOW, MAX_LIVES,
+  PLAYER, SCORE, VIEW,
+} from './config.js';
+import {
+  burst, circleHit, clamp, makeBullet, makeChaser, makeDrifter, makeFloater,
+  makeOrb, makePlayer, makePowerup, makeShard, makeSpitter,
+} from './entities.js';
+import { buildQueue, waveName, wavePlan } from './waves.js';
+import { chance, liveRng, range } from './random.js';
+import { Renderer } from './render.js';
+import { Sfx } from './audio.js';
+import { Input } from './input.js';
+
+export class Game {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.renderer = new Renderer(this.ctx);
+    this.input = new Input(canvas);
+    this.sfx = new Sfx();
+    this.rng = liveRng();
+    this.time = 0;
+    this.state = 'title';
+    this.shotMode = false;
+    this.best = 0;
+    try {
+      this.best = Number(window.localStorage.getItem('void-harvest-best') || 0) || 0;
+    } catch { /* storage may be unavailable; best just stays 0 */ }
+    this.resetRun();
+  }
+
+  resetRun() {
+    this.player = makePlayer(VIEW.w / 2, VIEW.h - 130);
+    this.score = 0;
+    this.displayScore = 0;
+    this.lives = 3;
+    this.wave = 0;
+    this.combo = 0;
+    this.comboT = 0;
+    this.maxCombo = 0;
+    this.kills = 0;
+    this.collected = 0;
+    this.brave = 0;
+    this.bullets = [];
+    this.enemies = [];
+    this.shards = [];
+    this.orbs = [];
+    this.powerups = [];
+    this.particles = [];
+    this.floaters = [];
+    this.spawnQueue = [];
+    this.waveTotal = 0;
+    this.spawnT = 0;
+    this.shardT = 0;
+    this.bannerT = 0;
+    this.bannerText = '';
+    this.shake = 0;
+    this.clearT = 0;
+    this.slowmo = 1;
+    this.stats = { shots: 0, hits: 0 };
+  }
+
+  start() {
+    this.resetRun();
+    this.state = 'playing';
+    this.startWave(1);
+    this.sfx.unlock();
+    this.sfx.waveHorn();
+  }
+
+  startWave(n) {
+    this.wave = n;
+    const plan = wavePlan(n);
+    this.plan = plan;
+    this.spawnQueue = buildQueue(plan, this.rng);
+    this.waveTotal = plan.total;
+    this.spawnT = 0.4;
+    this.shardT = 0.2;
+    this.bannerText = plan.name;
+    this.bannerT = 2.4;
+    this.clearT = 0;
+  }
+
+  // --- scoring ------------------------------------------------------------
+  addScore(n, x, y, label) {
+    this.score += n;
+    if (label) this.floaters.push(makeFloater(x, y, label, COLORS.gold, 16));
+  }
+
+  bumpCombo() {
+    this.combo = Math.min(this.combo + 1, 99);
+    this.comboT = COMBO_WINDOW;
+    if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+  }
+
+  comboMult() {
+    return 1 + Math.min(this.combo, COMBO_MAX * 10) * 0.1 > COMBO_MAX
+      ? COMBO_MAX
+      : 1 + Math.min(this.combo, COMBO_MAX * 10) * 0.1;
+  }
+
+  // --- main update ----------------------------------------------------------
+  update(rawDt) {
+    this.time += rawDt;
+    const p = this.player;
+    // Slow-time power-up scales the whole world's clock.
+    this.slowmo = p.slowT > 0 ? 0.45 : 1;
+    const dt = Math.min(rawDt, 0.05) * this.slowmo;
+
+    if (this.bannerT > 0) this.bannerT -= rawDt;
+    if (this.shake > 0) this.shake = Math.max(0, this.shake - rawDt * 26);
+    if (this.comboT > 0) {
+      this.comboT -= rawDt;
+      if (this.comboT <= 0) this.combo = 0;
+    }
+    // Score counts up toward the real total — the HUD always moves.
+    this.displayScore += (this.score - this.displayScore) * Math.min(1, rawDt * 10);
+    if (this.score - this.displayScore < 1) this.displayScore = this.score;
+
+    if (this.state !== 'playing') {
+      this.updateAmbient(dt);
+      return;
+    }
+
+    this.updatePlayer(dt, rawDt);
+    this.updateSpawning(dt);
+    this.updateBullets(dt);
+    this.updateEnemies(dt);
+    this.updateShards(dt);
+    this.updateOrbs(dt);
+    this.updatePowerups(dt);
+    this.updateParticles(dt);
+    this.updateFloaters(dt);
+    this.checkWaveClear(dt);
+  }
+
+  // Title / game-over backdrop keeps drifting so the screens feel alive.
+  updateAmbient(dt) {
+    for (const s of this.shards) {
+      s.y += s.vy * dt * 0.4;
+      s.rot += s.vr * dt;
+      if (s.y > VIEW.h + 30) {
+        s.y = -20;
+        s.x = range(this.rng, 40, VIEW.w - 40);
+      }
+    }
+    this.updateParticles(dt);
+    this.updateFloaters(dt);
+    if (this.state === 'title' && this.shards.length < 14) {
+      this.shards.push(makeShard(this.rng, VIEW.w, VIEW.h, chance(this.rng, 0.15) ? 'ember' : 'star'));
+    }
+  }
+
+  updatePlayer(dt, rawDt) {
+    const p = this.player;
+    const input = this.input;
+    if (!p.alive) return;
+
+    // Timers tick on real time.
+    for (const k of ['fireCd', 'dashCd', 'invuln', 'shield', 'spreadT', 'magnetT', 'slowT']) {
+      if (p[k] > 0) p[k] -= rawDt;
+    }
+    if (p.dashTime > 0) p.dashTime -= rawDt;
+
+    // Aim at the mouse; movement with WASD/arrows.
+    p.angle = Math.atan2(input.mouse.y - p.y, input.mouse.x - p.x);
+    const mv = input.moveVector();
+    if (p.dashTime > 0) {
+      p.vx = p.dashX * PLAYER.dashSpeed;
+      p.vy = p.dashY * PLAYER.dashSpeed;
+    } else {
+      p.vx += mv.x * PLAYER.accel * dt;
+      p.vy += mv.y * PLAYER.accel * dt;
+      const drag = Math.pow(PLAYER.drag, dt * 60);
+      p.vx *= drag;
+      p.vy *= drag;
+      const sp = Math.hypot(p.vx, p.vy);
+      if (sp > PLAYER.maxSpeed) {
+        p.vx = (p.vx / sp) * PLAYER.maxSpeed;
+        p.vy = (p.vy / sp) * PLAYER.maxSpeed;
+      }
+    }
+    p.x = clamp(p.x + p.vx * dt, 20, VIEW.w - 20);
+    p.y = clamp(p.y + p.vy * dt, 84, VIEW.h - 20);
+    if (p.x <= 20 || p.x >= VIEW.w - 20) p.vx = 0;
+    if (p.y <= 84 || p.y >= VIEW.h - 20) p.vy = 0;
+
+    // Dash: a burst of speed plus brief invulnerability, on a cooldown.
+    if (input.dashing && p.dashCd <= 0 && p.dashTime <= 0) {
+      const dx = mv.x !== 0 || mv.y !== 0 ? mv.x : Math.cos(p.angle);
+      const dy = mv.x !== 0 || mv.y !== 0 ? mv.y : Math.sin(p.angle);
+      const d = Math.hypot(dx, dy) || 1;
+      p.dashX = dx / d;
+      p.dashY = dy / d;
+      p.dashTime = PLAYER.dashTime;
+      p.dashCd = PLAYER.dashCooldown;
+      p.invuln = Math.max(p.invuln, 0.25);
+      burst(this.particles, p.x, p.y, COLORS.ship, 10, 200, 0.4, 3);
+      this.sfx.dash();
+    }
+
+    // Trail for the engine glow.
+    p.trail.push({ x: p.x, y: p.y });
+    if (p.trail.length > 14) p.trail.shift();
+
+    // Fire toward the mouse; triple shot while the power-up lasts.
+    if (input.firing && p.fireCd <= 0) {
+      p.fireCd = PLAYER.fireRate;
+      const spread = p.spreadT > 0 ? [-0.16, 0, 0.16] : [0];
+      for (const off of spread) {
+        const bx = p.x + Math.cos(p.angle) * (p.r + 8);
+        const by = p.y + Math.sin(p.angle) * (p.r + 8);
+        this.bullets.push(makeBullet(bx, by, p.angle + off));
+      }
+      this.stats.shots += spread.length;
+      this.sfx.shoot();
+    }
+  }
+
+  updateSpawning(dt) {
+    const plan = this.plan;
+    if (!plan) return;
+    if (this.spawnQueue.length > 0) {
+      this.spawnT -= dt;
+      if (this.spawnT <= 0) {
+        this.spawnT = plan.spawnInterval * range(this.rng, 0.75, 1.25);
+        const type = this.spawnQueue.shift();
+        if (type === 'drifter') this.enemies.push(makeDrifter(this.rng, VIEW.w, plan.speedScale));
+        else if (type === 'chaser') this.enemies.push(makeChaser(this.rng, VIEW.w, plan.speedScale));
+        else if (type === 'spitter') this.enemies.push(makeSpitter(this.rng, VIEW.w, plan.speedScale));
+        else if (type === 'maw') this.enemies.push(makeDrifter(this.rng, VIEW.w, plan.speedScale, true));
+      }
+    }
+    // Shard rain never stops — the harvest loop is the game's heartbeat.
+    this.shardT -= dt;
+    if (this.shardT <= 0) {
+      this.shardT = plan.shardInterval * range(this.rng, 0.7, 1.3);
+      this.shards.push(makeShard(this.rng, VIEW.w, VIEW.h, chance(this.rng, plan.emberChance) ? 'ember' : 'star'));
+    }
+  }
+
+  updateBullets(dt) {
+    for (const b of this.bullets) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.life -= dt;
+    }
+    this.bullets = this.bullets.filter((b) => b.life > 0 && b.x > -20 && b.x < VIEW.w + 20 && b.y > -20 && b.y < VIEW.h + 20);
+
+    // Bullets vs enemies.
+    for (const b of this.bullets) {
+      for (const e of this.enemies) {
+        if (e.hp <= 0) continue;
+        if (circleHit(b, e)) {
+          b.life = 0;
+          e.hp -= 1;
+          e.flash = 0.09;
+          this.stats.hits += 1;
+          burst(this.particles, b.x, b.y, '#ffffff', 3, 120, 0.25, 2);
+          if (e.hp <= 0) this.killEnemy(e);
+          break;
+        }
+      }
+    }
+    this.bullets = this.bullets.filter((b) => b.life > 0);
+  }
+
+  killEnemy(e) {
+    const idx = this.enemies.indexOf(e);
+    if (idx >= 0) this.enemies.splice(idx, 1);
+    this.kills += 1;
+    this.addScore(e.score, e.x, e.y, `+${e.score}`);
+    const col = e.type === 'maw' ? COLORS.maw : e.type === 'chaser' ? COLORS.chaser : e.type === 'spitter' ? COLORS.spitter : COLORS.drifter;
+    burst(this.particles, e.x, e.y, col, e.type === 'maw' ? 42 : 18, 300, 0.7, 4);
+    this.shake = Math.min(14, this.shake + (e.type === 'maw' ? 12 : 4));
+    this.sfx.explosion();
+    // A drifter splits into two small ones — the field never thins for free.
+    if (e.type === 'drifter' && e.r > 26) {
+      for (let i = 0; i < 2; i++) {
+        const small = makeDrifter(this.rng, VIEW.w, this.plan.speedScale);
+        small.x = e.x + (i === 0 ? -14 : 14);
+        small.y = e.y;
+        small.r = 13;
+        small.hp = 1;
+        small.maxHp = 1;
+        small.vx = (i === 0 ? -1 : 1) * range(this.rng, 90, 160);
+        small.vy = range(this.rng, 40, 110);
+        small.score = 50;
+        this.enemies.push(small);
+      }
+    }
+    // Drops: kills pay out power-ups often enough to matter.
+    const roll = this.rng();
+    if (e.type === 'maw') {
+      this.powerups.push(makePowerup(this.rng, e.x, e.y, 'life'));
+      this.powerups.push(makePowerup(this.rng, e.x + 30, e.y, 'shield'));
+    } else if (roll < 0.16) {
+      this.powerups.push(makePowerup(this.rng, e.x, e.y));
+    } else if (roll < 0.24) {
+      this.shards.push(makeShard(this.rng, VIEW.w, VIEW.h, 'ember'));
+      const s = this.shards[this.shards.length - 1];
+      s.x = e.x;
+      s.y = e.y;
+      s.vy = 30;
+    }
+  }
+
+  updateEnemies(dt) {
+    const p = this.player;
+    for (const e of this.enemies) {
+      if (e.flash > 0) e.flash -= dt;
+      e.rot += (e.vr || 0) * dt;
+      if (e.type === 'drifter' || e.type === 'maw') {
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+        e.vx += Math.sin(this.time * 0.8 + e.seed * 20) * 6 * dt;
+      } else if (e.type === 'chaser') {
+        const dx = p.x - e.x;
+        const dy = p.y - e.y;
+        const d = Math.hypot(dx, dy) || 1;
+        e.vx += (dx / d) * e.speed * dt * 2.2;
+        e.vy += (dy / d) * e.speed * dt * 2.2;
+        const sp = Math.hypot(e.vx, e.vy);
+        const max = e.speed * 1.15;
+        if (sp > max) {
+          e.vx = (e.vx / sp) * max;
+          e.vy = (e.vy / sp) * max;
+        }
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+      } else if (e.type === 'spitter') {
+        e.y += e.vy * dt;
+        if (e.y > e.hoverY) {
+          e.y = e.hoverY;
+          e.vy = 0;
+          e.x += Math.sin(this.time * 1.3 + e.x) * 24 * dt;
+          e.fireCd -= dt;
+          if (e.fireCd <= 0 && p.alive) {
+            e.fireCd = range(this.rng, 1.6, 2.4);
+            this.orbs.push(makeOrb(e.x, e.y + e.r, p.x, p.y));
+            this.sfx.shoot();
+          }
+        }
+      }
+      // Enemy touches the player: a clear reason for every death.
+      if (p.alive && p.invuln <= 0 && circleHit(e, p)) {
+        this.damagePlayer(e.x, e.y);
+        if (e.type !== 'maw') {
+          e.hp = 0;
+          this.killEnemy(e);
+        }
+      }
+    }
+    this.enemies = this.enemies.filter((e) => e.hp > 0 && e.y < VIEW.h + 80 && e.x > -80 && e.x < VIEW.w + 80);
+  }
+
+  updateShards(dt) {
+    const p = this.player;
+    const magnetR = p.magnetT > 0 ? PLAYER.magnetR : 0;
+    for (const s of this.shards) {
+      s.rot += s.vr * dt;
+      if (magnetR > 0 && p.alive) {
+        const dx = p.x - s.x;
+        const dy = p.y - s.y;
+        const d = Math.hypot(dx, dy);
+        if (d < magnetR && d > 1) {
+          s.x += (dx / d) * 420 * dt;
+          s.y += (dy / d) * 420 * dt;
+        }
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      if (s.y > VIEW.h + 24 || s.x < -30 || s.x > VIEW.w + 30) continue;
+      if (p.alive && circleHit(s, { x: p.x, y: p.y, r: p.r + 10 })) {
+        s.y = VIEW.h + 999; // consumed below
+        this.collected += 1;
+        this.bumpCombo();
+        const mult = this.comboMult();
+        let pts = Math.round(s.value * mult);
+        let label = `+${pts}`;
+        // BRAVE: the shard sat within arm's reach of a live enemy.
+        const near = this.enemies.some((e) => Math.hypot(e.x - s.x, e.y - s.y) < BRAVE_RADIUS + e.r);
+        if (near) {
+          this.brave += 1;
+          pts += SCORE.braveBonus;
+          label = `BRAVE +${pts}`;
+          this.sfx.brave();
+          burst(this.particles, s.x, s.y, '#ffd76a', 10, 180, 0.5, 3);
+        } else {
+          this.sfx.collect(this.combo);
+          burst(this.particles, s.x, s.y, s.color, 6, 140, 0.4, 3);
+        }
+        this.addScore(pts, s.x, s.y, label);
+      }
+    }
+    this.shards = this.shards.filter((s) => s.y < VIEW.h + 30 && s.x > -30 && s.x < VIEW.w + 30);
+  }
+
+  updateOrbs(dt) {
+    const p = this.player;
+    for (const o of this.orbs) {
+      o.x += o.vx * dt;
+      o.y += o.vy * dt;
+      o.life -= dt;
+      if (p.alive && p.invuln <= 0 && circleHit(o, p)) {
+        o.life = 0;
+        this.damagePlayer(o.x, o.y);
+      }
+    }
+    this.orbs = this.orbs.filter((o) => o.life > 0 && o.x > -20 && o.x < VIEW.w + 20 && o.y > -20 && o.y < VIEW.h + 20);
+  }
+
+  updatePowerups(dt) {
+    const p = this.player;
+    for (const u of this.powerups) {
+      u.x += u.vx * dt;
+      u.y += u.vy * dt;
+      u.rot += dt;
+      if (p.alive && circleHit(u, { x: p.x, y: p.y, r: p.r + 8 })) {
+        u.y = VIEW.h + 999;
+        this.applyPowerup(u);
+      }
+    }
+    this.powerups = this.powerups.filter((u) => u.y < VIEW.h + 30);
+  }
+
+  applyPowerup(u) {
+    const p = this.player;
+    if (u.sub === 'spread') p.spreadT = 10;
+    else if (u.sub === 'shield') p.shield = 8;
+    else if (u.sub === 'magnet') p.magnetT = 12;
+    else if (u.sub === 'slow') p.slowT = 6;
+    else if (u.sub === 'life') {
+      this.lives = Math.min(MAX_LIVES, this.lives + 1);
+      this.addScore(250, p.x, p.y - 30, '+1 LIFE');
+    }
+    this.floaters.push(makeFloater(p.x, p.y - 34, u.label, u.color, 18));
+    burst(this.particles, p.x, p.y, u.color, 14, 200, 0.5, 3);
+    this.sfx.powerup();
+  }
+
+  updateParticles(dt) {
+    for (const pt of this.particles) {
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vx *= 0.98;
+      pt.vy *= 0.98;
+      pt.life -= dt;
+    }
+    this.particles = this.particles.filter((pt) => pt.life > 0);
+  }
+
+  updateFloaters(dt) {
+    for (const f of this.floaters) {
+      f.y += f.vy * dt;
+      f.life -= dt;
+    }
+    this.floaters = this.floaters.filter((f) => f.life > 0);
+  }
+
+  damagePlayer(fromX, fromY) {
+    const p = this.player;
+    if (p.shield > 0) {
+      p.shield = 0;
+      p.invuln = 1.2;
+      burst(this.particles, p.x, p.y, COLORS.powerShield, 22, 260, 0.6, 4);
+      this.floaters.push(makeFloater(p.x, p.y - 30, 'SHIELD DOWN', COLORS.powerShield, 18));
+      this.shake = Math.min(14, this.shake + 6);
+      this.sfx.hit();
+      return;
+    }
+    this.lives -= 1;
+    this.combo = 0;
+    this.comboT = 0;
+    p.invuln = PLAYER.invulnTime;
+    burst(this.particles, p.x, p.y, COLORS.ship, 30, 320, 0.8, 4);
+    burst(this.particles, p.x, p.y, COLORS.danger, 16, 220, 0.6, 3);
+    this.shake = 14;
+    this.sfx.hit();
+    if (this.lives <= 0) {
+      p.alive = false;
+      burst(this.particles, p.x, p.y, COLORS.ship, 60, 420, 1.1, 5);
+      this.gameOver();
+    } else {
+      this.floaters.push(makeFloater(p.x, p.y - 30, `HIT — ${this.lives} ${this.lives === 1 ? 'LIFE' : 'LIVES'} LEFT`, COLORS.danger, 18));
+    }
+    void fromX;
+    void fromY;
+  }
+
+  checkWaveClear(dt) {
+    if (this.spawnQueue.length === 0 && this.enemies.length === 0) {
+      if (this.clearT === 0) {
+        const bonus = SCORE.waveBonus * this.wave;
+        this.addScore(bonus, VIEW.w / 2, 300, `WAVE BONUS +${bonus}`);
+        this.sfx.waveClear();
+        this.clearT = 3.0;
+      }
+      this.clearT -= dt;
+      if (this.clearT <= 0) this.startWave(this.wave + 1);
+    }
+  }
+
+  gameOver() {
+    this.state = 'over';
+    this.sfx.gameOver();
+    if (this.score > this.best) {
+      this.best = Math.floor(this.score);
+      try {
+        window.localStorage.setItem('void-harvest-best', String(this.best));
+      } catch { /* ignore */ }
+    }
+  }
+
+  // --- input-driven transitions, called from the main loop ------------------
+  handleKeys() {
+    const input = this.input;
+    if (this.state === 'title' && (input.wasPressed('enter') || input.wasPressed(' '))) {
+      this.start();
+    } else if (this.state === 'over' && (input.wasPressed('r') || input.wasPressed('enter'))) {
+      this.start();
+    } else if (this.state === 'playing' && input.wasPressed('p')) {
+      this.state = 'paused';
+    } else if (this.state === 'paused' && input.wasPressed('p')) {
+      this.state = 'playing';
+    }
+    if (input.wasPressed('m')) {
+      const muted = this.sfx.toggleMute();
+      this.floaters.push(makeFloater(VIEW.w / 2, VIEW.h - 120, muted ? 'MUTED' : 'SOUND ON', COLORS.dim, 15));
+    }
+    if (this.state === 'title' && input.mouse.down) {
+      this.start();
+    }
+  }
+
+  render() {
+    this.renderer.draw(this, this.time);
+  }
+}

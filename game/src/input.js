@@ -1,0 +1,76 @@
+// VOID HARVEST — keyboard + mouse state. One job: read the player's hands.
+// Movement: WASD or arrows. Aim: mouse. Fire: hold Space or mouse button.
+// Dash: Shift or right-click. P pause, M mute, R restart, Enter start.
+export class Input {
+  constructor(canvas) {
+    this.keys = new Set();
+    this.mouse = { x: 640, y: 300, down: false, rightDown: false };
+    this.pressed = new Set(); // edge-triggered keys, consumed by the game each frame
+    this.canvas = canvas;
+
+    window.addEventListener('keydown', (e) => {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+        e.preventDefault();
+      }
+      const k = e.key.toLowerCase();
+      if (!e.repeat) this.pressed.add(k);
+      this.keys.add(k);
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.mouse.down = false;
+      this.mouse.rightDown = false;
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      const r = canvas.getBoundingClientRect();
+      this.mouse.x = ((e.clientX - r.left) / r.width) * canvas.width;
+      this.mouse.y = ((e.clientY - r.top) / r.height) * canvas.height;
+    });
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 2) this.mouse.rightDown = true;
+      else this.mouse.down = true;
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 2) this.mouse.rightDown = false;
+      else this.mouse.down = false;
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  down(...names) {
+    return names.some((n) => this.keys.has(n));
+  }
+
+  // True once on the frame the key went down; the game clears the set after use.
+  wasPressed(name) {
+    return this.pressed.has(name);
+  }
+
+  endFrame() {
+    this.pressed.clear();
+  }
+
+  moveVector() {
+    let x = 0;
+    let y = 0;
+    if (this.down('a', 'arrowleft')) x -= 1;
+    if (this.down('d', 'arrowright')) x += 1;
+    if (this.down('w', 'arrowup')) y -= 1;
+    if (this.down('s', 'arrowdown')) y += 1;
+    if (x !== 0 && y !== 0) {
+      x *= Math.SQRT1_2;
+      y *= Math.SQRT1_2;
+    }
+    return { x, y };
+  }
+
+  get firing() {
+    return this.down(' ') || this.mouse.down;
+  }
+
+  get dashing() {
+    return this.down('shift') || this.mouse.rightDown;
+  }
+}
